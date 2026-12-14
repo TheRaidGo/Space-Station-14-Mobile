@@ -2,6 +2,7 @@ package dev.spacestation14.launcher.ui.game
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -120,12 +121,10 @@ fun TouchControlsOverlay(
                             keyButtonDelta += drag
                         }
                     }
-                    .pointerInput(Unit) {
-                        detectTapGestures { onKeyboardVisibleChange(!keyboardVisible) }
-                    },
+                    .clickable { onKeyboardVisibleChange(!keyboardVisible) },
                 contentAlignment = Alignment.Center
             ) {
-                Text("⌨", color = Color.White, fontSize = 26.sp)
+                Text(if (keyboardVisible) "⌨×" else "⌨", color = Color.White, fontSize = 26.sp)
             }
         }
     }
@@ -191,6 +190,17 @@ fun VirtualJoystick(modifier: Modifier = Modifier, onChange: (Float, Float) -> U
 /** Extra letters reachable by long-pressing a key on the Russian layout. */
 private val RU_LONG_PRESS = mapOf('е' to 'ё', 'ь' to 'ъ')
 
+/** Gboard-style long presses on the number row. */
+private val NUMBER_LONG_PRESS = mapOf(
+    '1' to '!', '2' to '@', '3' to '#', '4' to '$', '5' to '%',
+    '6' to '^', '7' to '&', '8' to '*', '9' to '(', '0' to ')'
+)
+
+private enum class KeyboardMode { LETTERS, SYMBOLS, MORE }
+
+private val SYMBOL_ROWS = listOf("1234567890", "!@#$%^&*()", "\"'`_+-=[]{}")
+private val MORE_ROWS = listOf("©®™€£¥¢§", "±×÷≠≤≥∞√", "←→↑↓★☆♥•")
+
 @Composable
 fun OnScreenKeyboard(
     input: GameInputTarget,
@@ -200,16 +210,27 @@ fun OnScreenKeyboard(
     val s = dev.spacestation14.launcher.i18n.LocalStrings.current
     var russian by remember { mutableStateOf(false) }
     var shift by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(KeyboardMode.LETTERS) }
     LaunchedEffect(russianKeyboardEnabled) {
         if (!russianKeyboardEnabled) {
             russian = false
             shift = false
         }
     }
-    val rows = if (russian) {
-        listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
-    } else {
-        listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+
+    val rows = when (mode) {
+        KeyboardMode.LETTERS -> if (russian) {
+            listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
+        } else {
+            listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+        }
+        KeyboardMode.SYMBOLS -> SYMBOL_ROWS
+        KeyboardMode.MORE -> MORE_ROWS
+    }
+
+    fun switchMode(next: KeyboardMode) {
+        mode = next
+        shift = false
     }
 
     Surface(
@@ -228,14 +249,22 @@ fun OnScreenKeyboard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     row.forEach { ch ->
-                        val variants = (if (russian) RU_LONG_PRESS[ch] else null)
-                            ?.let { listOf(if (shift) it.uppercaseChar() else it) }
-                            ?: emptyList()
+                        val variants = when (mode) {
+                            KeyboardMode.LETTERS -> if (russian) {
+                                RU_LONG_PRESS[ch]?.let { listOf(if (shift) it.uppercaseChar() else it) }
+                                    ?: emptyList()
+                            } else emptyList()
+                            KeyboardMode.SYMBOLS -> NUMBER_LONG_PRESS[ch]?.let { listOf(it) } ?: emptyList()
+                            KeyboardMode.MORE -> emptyList()
+                        }
+                        val label = if (mode == KeyboardMode.LETTERS && shift) ch.uppercaseChar().toString() else ch.toString()
                         KbKey(
-                            label = if (shift) ch.uppercaseChar().toString() else ch.toString(),
+                            label = label,
                             modifier = Modifier.weight(1f),
                             variants = variants,
-                            onClick = { input.typeChar(if (shift) ch.uppercaseChar() else ch) },
+                            onClick = {
+                                input.typeChar(if (mode == KeyboardMode.LETTERS && shift) ch.uppercaseChar() else ch)
+                            },
                             onVariant = { input.typeChar(it) }
                         )
                     }
@@ -246,21 +275,42 @@ fun OnScreenKeyboard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 KbKey(
-                    label = if (russian) "RU" else "EN",
+                    label = if (mode == KeyboardMode.LETTERS) "?123" else "ABC",
                     modifier = Modifier.weight(1.2f),
                     onClick = {
-                        if (russianKeyboardEnabled) {
-                            russian = !russian
-                            shift = false
-                        }
+                        switchMode(
+                            if (mode == KeyboardMode.LETTERS) KeyboardMode.SYMBOLS else KeyboardMode.LETTERS
+                        )
                     }
                 )
-                KbKey(
-                    label = "⇧",
-                    modifier = Modifier.weight(1f),
-                    highlighted = shift,
-                    onClick = { shift = !shift }
-                )
+                if (mode == KeyboardMode.LETTERS) {
+                    KbKey(
+                        label = if (russian) "RU" else "EN",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (russianKeyboardEnabled) {
+                                russian = !russian
+                                shift = false
+                            }
+                        }
+                    )
+                    KbKey(
+                        label = "⇧",
+                        modifier = Modifier.weight(1f),
+                        highlighted = shift,
+                        onClick = { shift = !shift }
+                    )
+                } else {
+                    KbKey(
+                        label = if (mode == KeyboardMode.SYMBOLS) "=\\<" else "?123",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            switchMode(
+                                if (mode == KeyboardMode.SYMBOLS) KeyboardMode.MORE else KeyboardMode.SYMBOLS
+                            )
+                        }
+                    )
+                }
                 KbKey(
                     label = s[dev.spacestation14.launcher.i18n.Key.TOUCH_SPACE],
                     modifier = Modifier.weight(4f),

@@ -25,7 +25,8 @@ network behaviour against the official Space Wizards endpoints.
 - **In-process Wayland compositor** — the guest renders through SDL3/Wayland into
   an in-process compositor (`wl/`) that blits `wl_shm` buffers into an Android
   `SurfaceView`. Touch controls sit on top: WASD joystick, look pad, LMB/RMB and
-  action buttons, plus an in-game keyboard (EN/RU, optional).
+  action buttons, plus an in-game keyboard (EN/RU, optional) with a Gboard-style
+  symbols tab (`?123`, `=\<`) and a toggle key that closes the keyboard.
 - **Connect hand-off** — builds an `ss14://` / `ss14s://` URI and hands it to an
   installed SS14 client (or any handler) via an Android `ACTION_VIEW` intent.
 
@@ -45,7 +46,10 @@ network behaviour against the official Space Wizards endpoints.
   probe fails.
 - **Languages**: English is the default for non-Russian devices; Russian is
   selected automatically on Russian phones. Settings → Language switches
-  System / English / Русский.
+  System / English / Русский. Settings → Russian keyboard layout can hide the
+  RU/EN switch; the in-game keyboard also has a Gboard-style symbols tab
+  (`?123`, `=\<`, `ABC`).
+- MainActivity is locked to portrait; GameActivity uses sensor landscape.
 
 ### GPU support
 
