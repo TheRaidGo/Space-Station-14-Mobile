@@ -63,6 +63,17 @@ class WlServer(
         l(window)
     }
 
+    /** Copy the guest's selection into Android's clipboard. */
+    fun copySelection() {
+        server.postInput { server.selection.copy() }
+    }
+
+    /** Paste Android clipboard text into the guest via zwp_text_input_v3. */
+    fun paste(text: String) {
+        if (text.isEmpty()) return
+        server.postInput { server.selection.insert(text) }
+    }
+
     fun removeListener(l: (XdgToplevel?) -> Unit) {
         listeners -= l
     }

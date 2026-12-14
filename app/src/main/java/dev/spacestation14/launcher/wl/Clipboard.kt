@@ -53,6 +53,11 @@ class Selection(
         offerToFocus()
     }
 
+    /** Re-mirror the guest's current selection into Android's clipboard. */
+    fun copy() {
+        source?.let(::mirror)
+    }
+
     fun sourceDestroyed(source: DataSource) {
         if (this.source !== source) return
         this.source = null

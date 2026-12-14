@@ -30,6 +30,10 @@ interface GameInputTarget {
     fun mouseButton(button: Int, down: Boolean)
     fun look(deltaX: Float, deltaY: Float)
     fun typeChar(ch: Char)
+
+    /** Optional clipboard actions for the on-screen keyboard toolbar. */
+    fun copy() = Unit
+    fun paste(text: String) = Unit
 }
 
 object NoOpInputTarget : GameInputTarget {

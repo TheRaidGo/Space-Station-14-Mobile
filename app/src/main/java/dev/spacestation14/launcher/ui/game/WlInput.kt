@@ -20,6 +20,10 @@ class WlInputTarget(private val wl: WlServer) : GameInputTarget {
         wl.server.input.typeText(ch.toString())
     }
 
+    override fun copy() = wl.copySelection()
+
+    override fun paste(text: String) = wl.paste(text)
+
     private fun evdev(key: GameKey): Int = when (key.key) {
         "w" -> 17
         "a" -> 30

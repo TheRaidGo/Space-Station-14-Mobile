@@ -34,6 +34,12 @@ class LinuxEnvironment(
     private val tmpDir = File(baseDir, "tmp")
     private val downloadsDir = File(baseDir, "downloads")
 
+    private val openBridge = OpenBridge(context, tmpDir, rootfsDir)
+
+    init {
+        openBridge.start()
+    }
+
     private val contentHttp = http.newBuilder()
         .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
         .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)

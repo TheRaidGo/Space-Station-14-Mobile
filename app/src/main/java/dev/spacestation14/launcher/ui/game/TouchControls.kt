@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,6 +34,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -208,6 +212,7 @@ fun OnScreenKeyboard(
     modifier: Modifier = Modifier
 ) {
     val s = dev.spacestation14.launcher.i18n.LocalStrings.current
+    val clipboard = LocalClipboardManager.current
     var russian by remember { mutableStateOf(false) }
     var shift by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(KeyboardMode.LETTERS) }
@@ -243,6 +248,34 @@ fun OnScreenKeyboard(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                KbKey(
+                    label = "Esc",
+                    modifier = Modifier.width(54.dp).height(32.dp),
+                    compact = true,
+                    onClick = { tap(input, GameKeys.Escape) }
+                )
+                KbKey(
+                    label = "Copy",
+                    modifier = Modifier.width(54.dp).height(32.dp),
+                    compact = true,
+                    onClick = { input.copy() }
+                )
+                KbKey(
+                    label = "Paste",
+                    modifier = Modifier.width(54.dp).height(32.dp),
+                    compact = true,
+                    onClick = {
+                        val text = clipboard.getText()?.text
+                        if (!text.isNullOrEmpty()) input.paste(text)
+                    }
+                )
+            }
+
             rows.forEach { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -336,6 +369,7 @@ private fun KbKey(
     label: String,
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
+    compact: Boolean = false,
     variants: List<Char> = emptyList(),
     onClick: () -> Unit,
     onVariant: (Char) -> Unit = {}
@@ -378,10 +412,15 @@ private fun KbKey(
                         pressed = false
                     }
                 }
-                .padding(vertical = 10.dp),
+                .padding(vertical = if (compact) 3.dp else 10.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(label, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+            Text(
+                label,
+                color = Color.White,
+                fontWeight = FontWeight.Medium,
+                fontSize = if (compact) 12.sp else 16.sp
+            )
         }
 
         if (showVariants) {
