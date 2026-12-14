@@ -1,0 +1,163 @@
+package dev.spacestation14.launcher.wl
+
+import android.util.Log
+
+/**
+ * Minimal zwp_linux_dmabuf_v1: a single mappable, linear plane is turned into a
+ * PixelStore by reading the dmabuf fd. Anything else is refused with `failed`,
+ * so SDL/Mesa falls back to wl_shm instead of presenting a black buffer.
+ */
+class LinuxDmabuf(
+    client: Client,
+    id: Int,
+    version: Int,
+) : Resource(client, id, version) {
+    override val iface = "zwp_linux_dmabuf_v1"
+
+    override fun request(
+        opcode: Int,
+        args: Args,
+    ) {
+        when (opcode) {
+            0 -> destroy()
+            1 -> client.register(DmabufParams(client, args.newId(), version))
+        }
+    }
+}
+
+private const val TAG = "wl.dmabuf"
+
+private class DmabufParams(
+    client: Client,
+    id: Int,
+    version: Int,
+) : Resource(client, id, version) {
+    override val iface = "zwp_linux_buffer_params_v1"
+
+    private class Plane(
+        val fd: Int,
+        val offset: Int,
+        val stride: Int,
+        val modifierHi: Int,
+        val modifierLo: Int,
+        val index: Int,
+    )
+
+    private val planes = ArrayList<Plane>()
+
+    override fun request(
+        opcode: Int,
+        args: Args,
+    ) {
+        when (opcode) {
+            0 -> {
+                planes.forEach { Native.close(it.fd) }
+                planes.clear()
+                destroy()
+            }
+            1 -> {
+                val fd = args.fd()
+                val planeIdx = args.int()
+                val offset = args.int()
+                val stride = args.int()
+                val modifierHi = args.uint()
+                val modifierLo = args.uint()
+                if (fd >= 0) planes += Plane(fd, offset, stride, modifierHi, modifierLo, planeIdx)
+            }
+            2 -> {
+                val newId = args.newId()
+                val width = args.int()
+                val height = args.int()
+                val drmFormat = args.uint()
+                val flags = args.uint()
+                val plane = planes.singleOrNull()
+                if (plane != null && plane.index != 0) {
+                    planes.forEach { Native.close(it.fd) }
+                    planes.clear()
+                    send(event(1))
+                    return
+                }
+                val modifier = ((plane?.modifierHi?.toLong() ?: 0L) shl 32) or
+                    ((plane?.modifierLo?.toLong() ?: 0L) and 0xffffffffL)
+                val format = when (drmFormat) {
+                    DRM_ARGB8888 -> 0
+                    DRM_XRGB8888 -> 1
+                    else -> -1
+                }
+                val size = if (plane != null) plane.offset + plane.stride * height else 0
+                val ptr = if (plane != null && format >= 0 && modifier == 0L && width > 0 && height > 0 &&
+                    plane.stride >= width * 4 && size > 0
+                ) Native.mmap(plane.fd, size) else 0L
+                if (ptr == 0L) {
+                    planes.forEach { Native.close(it.fd) }
+                    planes.clear()
+                    send(event(1)) // failed
+                    return
+                }
+                planes.clear() // fd ownership moves to the buffer
+                val buffer = DmabufBuffer(
+                    client, newId, width, height, plane!!.stride, format, plane.offset, ptr, size
+                )
+                buffer.keepFd(plane.fd)
+                client.register(buffer)
+                Log.i(TAG, "dmabuf ${width}x$height format=$format stride=${plane.stride} mappable")
+                if (flags and 1 == 0) send(event(0).obj(newId)) // created
+            }
+        }
+    }
+
+    private companion object {
+        const val DRM_ARGB8888 = 0x34325241
+        const val DRM_XRGB8888 = 0x34325258
+    }
+}
+
+internal class DmabufBuffer(
+    client: Client,
+    id: Int,
+    override val width: Int,
+    override val height: Int,
+    private val stride: Int,
+    override val format: Int,
+    private val offset: Int,
+    private val ptr: Long,
+    private val size: Int,
+) : Resource(client, id, 1), GuestBuffer {
+
+    override val iface = "wl_buffer"
+
+    override fun copyTo(
+        store: PixelStore,
+        flat: IntArray,
+        count: Int,
+    ): Boolean = ptr != 0L && Native.storeCopy(ptr, offset, stride, format, store.ptr, flat, count) == 0
+
+    override fun release() {
+        if (client.alive) send(event(0))
+    }
+
+    override fun onDestroy() {
+        if (ptr != 0L) Native.munmap(ptr, size)
+        // The fd was closed for the params list only when creation failed; on success it is still
+        // owned by this buffer, so close it here via a synthetic fd stored by the factory.
+        closeFd()
+    }
+
+    private var fdToClose = -1
+
+    fun keepFd(fd: Int) {
+        fdToClose = fd
+    }
+
+    private fun closeFd() {
+        if (fdToClose >= 0) Native.close(fdToClose)
+        fdToClose = -1
+    }
+
+    override fun request(
+        opcode: Int,
+        args: Args,
+    ) {
+        if (opcode == 0) destroy()
+    }
+}

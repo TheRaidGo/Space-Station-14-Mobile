@@ -98,7 +98,7 @@ class Surface(
 ) : Resource(client, id, version) {
     override val iface = "wl_surface"
 
-    private var pendingBuffer: ShmBuffer? = null
+    private var pendingBuffer: GuestBuffer? = null
     private var pendingAttach = false
     private var pendingScale = 1
     private var pendingInput: List<IntArray>? = null
@@ -152,7 +152,7 @@ class Surface(
         when (opcode) {
             0 -> destroy()
             1 -> { // attach
-                pendingBuffer = client.get<ShmBuffer>(args.obj())
+                pendingBuffer = client.objects[args.obj()] as? GuestBuffer
                 pendingAttach = true
             }
             2 -> pendingDamage += intArrayOf(args.int(), args.int(), args.int(), args.int())
@@ -179,7 +179,7 @@ class Surface(
         if (pendingAttach) {
             pendingAttach = false
             // A buffer destroyed since the attach counts as none, as in libwayland.
-            val buffer = pendingBuffer?.takeIf { client.objects[it.id] === it }
+            val buffer = pendingBuffer?.takeIf { b -> (b as? Resource)?.let { client.objects[it.id] === it } == true }
             pendingBuffer = null
             if (buffer == null) {
                 bufferWidth = 0
@@ -205,7 +205,7 @@ class Surface(
     }
 
     private fun upload(
-        buffer: ShmBuffer,
+        buffer: GuestBuffer,
         full: Boolean,
     ) {
         val opaque = buffer.format == 1
@@ -213,7 +213,7 @@ class Surface(
         val fresh = current == null || current.width != buffer.width || current.height != buffer.height || current.opaque != opaque
         val target = if (fresh) PixelStore(buffer.width, buffer.height, opaque) else current!!
         val rects = if (fresh || full) listOf(intArrayOf(0, 0, buffer.width, buffer.height)) else damageRects(buffer)
-        buffer.pool.ref()
+        buffer.retain()
         client.defer {
             if (rects.isNotEmpty()) {
                 val flat = IntArray(rects.size * 4)
@@ -224,7 +224,7 @@ class Surface(
                     }
                 }
             }
-            buffer.pool.unref()
+            buffer.drop()
             buffer.release()
             if (fresh) {
                 if (!destroyed && bufferWidth == target.width && bufferHeight == target.height) replaceStore(target) else target.free()
@@ -233,7 +233,7 @@ class Surface(
         }
     }
 
-    private fun damageRects(buffer: ShmBuffer): List<IntArray> {
+    private fun damageRects(buffer: GuestBuffer): List<IntArray> {
         val s = bufferScale
         // Clients damage "everything" with INT32_MAX sizes.
         val all =
@@ -388,16 +388,34 @@ class ShmPool(
     }
 }
 
+/** A wl_buffer we can read pixels from: wl_shm or a linear dma-buf. */
+internal interface GuestBuffer {
+    val width: Int
+    val height: Int
+    val format: Int
+
+    fun copyTo(
+        store: PixelStore,
+        flat: IntArray,
+        count: Int,
+    ): Boolean
+
+    fun release()
+
+    fun retain() {}
+    fun drop() {}
+}
+
 class ShmBuffer(
     client: Client,
     id: Int,
     val pool: ShmPool,
     private val offset: Int,
-    val width: Int,
-    val height: Int,
+    override val width: Int,
+    override val height: Int,
     private val stride: Int,
-    val format: Int,
-) : Resource(client, id, 1) {
+    override val format: Int,
+) : Resource(client, id, 1), GuestBuffer {
     override val iface = "wl_buffer"
 
     override fun request(
@@ -407,7 +425,7 @@ class ShmBuffer(
         if (opcode == 0) destroy()
     }
 
-    fun copyTo(
+    override fun copyTo(
         store: PixelStore,
         flat: IntArray,
         count: Int,
@@ -418,9 +436,13 @@ class ShmBuffer(
             Native.storeCopy(pool.ptr, offset, stride, format, store.ptr, flat, count) == 0
         }
 
-    fun release() {
+    override fun release() {
         if (client.alive) send(event(0))
     }
+
+    override fun retain() = pool.ref()
+
+    override fun drop() = pool.unref()
 
     override fun onDestroy() = pool.unref()
 }

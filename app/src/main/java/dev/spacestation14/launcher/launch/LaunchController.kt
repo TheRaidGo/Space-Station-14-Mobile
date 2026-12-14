@@ -143,6 +143,15 @@ class LaunchController(
     }
 
     /**
+     * Skip hides the progress overlay but keeps the launch running; if the client is
+     * already up, open its window right away.
+     */
+    fun skipStages() {
+        dismiss()
+        if (gameActive && linuxEnvironment.isGameRunning) openGameActivity()
+    }
+
+    /**
      * One-shot acknowledgement for [gameStarted]. LauncherApp recomposes whenever the launcher is
      * brought back to the front; without clearing the event it would start a second GameActivity
      * (a second identical window) long after the game is already open.
@@ -361,7 +370,6 @@ class LaunchController(
             }
             if (!linuxEnvironment.isGameRunning) {
                 append(s[Key.ERR_CLIENT_EXITED].format(-1))
-                return
             }
             _gameStarted.value = System.currentTimeMillis()
         } catch (e: Exception) {

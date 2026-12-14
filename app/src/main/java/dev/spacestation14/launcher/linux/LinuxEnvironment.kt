@@ -503,7 +503,6 @@ class LinuxEnvironment(
             extra["LIBGL_ALWAYS_SOFTWARE"] = "0"
             extra["GALLIUM_DRIVER"] = "zink"
             extra["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
-            extra["MESA_VK_WSI_DEBUG"] = "sw"
             extra["LIBGL_DRIVERS_PATH"] = "$GPU_MESA_PREFIX/lib/dri"
             extra["__EGL_VENDOR_LIBRARY_FILENAMES"] = GPU_EGL_JSON
             extra["VK_ICD_FILENAMES"] = icd

@@ -99,7 +99,7 @@ fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState)
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        TextButton(onClick = { controller.dismiss() }) {
+                        TextButton(onClick = { controller.skipStages() }) {
                             Text(s[Key.OVERLAY_SKIP])
                         }
                         Spacer(Modifier.width(8.dp))
