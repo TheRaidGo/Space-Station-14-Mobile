@@ -19,6 +19,7 @@ import dev.spacestation14.launcher.linux.LinuxEnvironment
 import dev.spacestation14.launcher.wl.WlServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -37,7 +38,8 @@ class LaunchController(
     private val serverRepository: ServerRepository,
     private val accountRepository: AccountRepository,
     private val wlServer: WlServer,
-    private val appContext: android.content.Context
+    private val appContext: android.content.Context,
+    private val logArchive: LogArchive
 ) {
     data class Stage(val name: String, val state: StageState = StageState.PENDING)
 
@@ -114,7 +116,17 @@ class LaunchController(
         }
     }
 
+    /** Throws if the user pressed Cancel so the pipeline stops at the next stage boundary. */
+    private fun checkCancelled() {
+        if (linuxEnvironment.cancelRequested) throw CancellationException("Cancelled by user")
+    }
+
     fun cancel() {
+        // Actually stop the pipeline: cancel the coroutine, kill a client that already started, and
+        // signal the cooperative checks. Previously only the flag was set and the launch continued.
+        job?.cancel()
+        job = null
+        linuxEnvironment.killGame()
         linuxEnvironment.requestCancel()
         _state.update {
             it.copy(
@@ -164,6 +176,7 @@ class LaunchController(
 
     private fun append(line: String) {
         Log.i("SS14Run", line)
+        logArchive.append(line)
         _state.update { it.copy(log = (it.log + line).takeLast(2000)) }
     }
 
@@ -208,6 +221,7 @@ class LaunchController(
         _state.value = UiState(active = true, stages = defaultStages(s))
         try {
             setStage(0, s[Key.STAGE_SERVER_INFO])
+            checkCancelled()
             val hubUrl = settings.hubUrl
             val info = serverRepository.serverInfo(hubUrl, address)
                 ?: throw IOException(s[Key.ERR_NO_SERVER_INFO])
@@ -239,9 +253,11 @@ class LaunchController(
             val distro = DistroKind.UBUNTU_2404
 
             setStage(1, s[Key.STAGE_PROOT])
+            checkCancelled()
             if (!env.isProotInstalled()) env.installProot(::append) else append(s[Key.LOG_PROOT_INSTALLED])
 
             setStage(2, s[Key.STAGE_ROOTFS])
+            checkCancelled()
             if (!env.isRootfsInstalled()) {
                 env.installDistro(distro, false, ::progress, ::append)
             } else {
@@ -249,9 +265,11 @@ class LaunchController(
             }
 
             setStage(3, s[Key.STAGE_PACKAGES])
+            checkCancelled()
             env.installPackages(distro, ::append)
 
             setStage(4, s[Key.STAGE_GPU])
+            checkCancelled()
             val gpu = GpuDetector.detect()
             env.configureGpu(gpu, ::append)
             // Renderer choice is independent of performance mode: performance mode only drops
@@ -260,6 +278,7 @@ class LaunchController(
             val gpuAccel = if (wantGpu) env.ensureGpuStack(gpu, ::append) else false
 
             setStage(5, "${s[Key.STAGE_ENGINE]} $engineVersion")
+            checkCancelled()
             val resolved = engineManager.resolve(engineVersion, "linux-arm64")
                 ?: throw IOException(s[Key.ERR_NO_LINUX_ARM64].format(engineVersion))
             val engineDir = engineManager.installDir(resolved.version, resolved.platform)
@@ -270,6 +289,7 @@ class LaunchController(
             }
 
             setStage(6, s[Key.STAGE_CONTENT])
+            checkCancelled()
             val baseCommand = env.prepareClient(
                 engineDir,
                 manifestUrl,
@@ -307,10 +327,17 @@ class LaunchController(
             runCatching { settingsStore.setLaunchCommand(command) }
 
             setStage(7, s[Key.STAGE_LAUNCH])
+            checkCancelled()
             append(s[Key.LOG_OUTPUT_MODE].format("Wayland"))
             append(if (gpuAccel) s[Key.LOG_GPU_ON] else s[Key.LOG_GPU_OFF])
-            runCatching {
+            try {
                 wlServer.start()
+            } catch (e: Exception) {
+                // If the compositor socket cannot be created the client would only ever report
+                // "wayland not available" and exit; surface the real reason and stop here.
+                throw IOException("Wayland compositor failed to start: ${e.message}")
+            }
+            runCatching {
                 val km = linuxEnvironment.ensureKeymap(::append)
                 if (km != null) wlServer.server.input.setKeymap(km)
             }

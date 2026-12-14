@@ -140,4 +140,9 @@ class SettingsStore(private val context: Context) {
     suspend fun setGpuComposition(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.GPU_COMPOSITION] = enabled }
     }
+
+    /** Wipe every stored preference so the launcher falls back to its built-in defaults. */
+    suspend fun resetToDefaults() {
+        context.settingsDataStore.edit { it.clear() }
+    }
 }

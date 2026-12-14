@@ -1,12 +1,14 @@
 package dev.spacestation14.launcher.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,6 +25,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +51,65 @@ fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState)
     val s = LocalStrings.current
     val canClose = state.finished || state.error != null
     val clipboard = LocalClipboardManager.current
+    var logExpanded by remember { mutableStateOf(false) }
+
+    if (logExpanded) {
+        // Full-screen log with selection and a copy button; tap outside/Close to go back.
+        Dialog(
+            onDismissRequest = { logExpanded = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(14.dp)),
+                color = Ss14Colors.Popup,
+                contentColor = Ss14Colors.Foreground
+            ) {
+                Column(Modifier.fillMaxSize().padding(12.dp)) {
+                    Text(
+                        s[Key.COPY_LOG],
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Ss14Colors.NanoGold
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(Ss14Colors.ListBackground)
+                            .padding(8.dp)
+                    ) {
+                        val fullScroll = rememberScrollState()
+                        SelectionContainer {
+                            Text(
+                                text = state.log.joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.fillMaxWidth().verticalScroll(fullScroll)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { clipboard.setText(AnnotatedString(controller.logText())) }) {
+                            Text(s[Key.COPY_LOG])
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        TextButton(onClick = { logExpanded = false }) {
+                            Text(s[Key.CLOSE])
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
 
     Dialog(
         onDismissRequest = { if (canClose) controller.dismiss() },

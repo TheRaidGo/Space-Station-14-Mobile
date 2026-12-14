@@ -139,6 +139,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settingsStore.setGpuComposition(enabled) }
     }
 
+    fun resetDefaults() {
+        viewModelScope.launch { container.settingsStore.resetToDefaults() }
+    }
+
     fun setLanguage(language: String) {
         viewModelScope.launch { container.settingsStore.setLanguage(language) }
     }
@@ -156,6 +160,11 @@ fun SettingsScreen(container: AppContainer) {
 
     var hubUrl by remember(state.settings.hubUrl) { mutableStateOf(state.settings.hubUrl) }
     var gameUrl by remember(state.settings.gameUrl) { mutableStateOf(state.settings.gameUrl) }
+    var logsOpen by remember { mutableStateOf(false) }
+
+    if (logsOpen) {
+        LogArchiveDialog(container.logArchive) { logsOpen = false }
+    }
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(title = s[Key.SETTINGS_TITLE])
@@ -400,6 +409,34 @@ fun SettingsScreen(container: AppContainer) {
                 settings = keyboard,
                 onChange = { viewModel.setKeyboardSettings(it) }
             )
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider()
+
+            SectionTitle(s[Key.SETTINGS_DEFAULTS])
+            Text(
+                s[Key.SETTINGS_DEFAULTS_DESC],
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = { viewModel.resetDefaults() }) {
+                Text(s[Key.SETTINGS_DEFAULTS_BUTTON])
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider()
+
+            SectionTitle(s[Key.SETTINGS_LOGS])
+            Text(
+                s[Key.SETTINGS_LOGS_DESC],
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = { logsOpen = true }) {
+                Text(s[Key.SETTINGS_LOGS_OPEN])
+            }
 
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()

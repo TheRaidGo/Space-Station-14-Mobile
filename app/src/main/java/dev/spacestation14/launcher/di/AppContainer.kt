@@ -56,6 +56,10 @@ class AppContainer(context: Context) {
     val serverRepository = ServerRepository(hubApi)
     val accountRepository = AccountRepository(authApi, authStore)
 
+    val logArchive = dev.spacestation14.launcher.launch.LogArchive(
+        java.io.File(appContext.filesDir, "logs")
+    )
+
     val launchController = dev.spacestation14.launcher.launch.LaunchController(
         settingsStore,
         linuxEnvironment,
@@ -63,7 +67,8 @@ class AppContainer(context: Context) {
         serverRepository,
         accountRepository,
         wlServer,
-        appContext
+        appContext,
+        logArchive
     )
 
     @Volatile

@@ -158,7 +158,7 @@ fun LauncherApp(container: AppContainer) {
                 }
 
                 Text(
-                    text = "v0.1.0",
+                    text = "v" + dev.spacestation14.launcher.BuildConfig.VERSION_NAME,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = Ss14Colors.SubText

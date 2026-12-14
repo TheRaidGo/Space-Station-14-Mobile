@@ -86,6 +86,11 @@ fun TouchControlsOverlay(
     LaunchedEffect(russianKeyboardEnabled) {
         if (!russianKeyboardEnabled) keyboardRussian = false
     }
+    // Also remember the tab (letters/symbols) across hide/show, but never reopen on the settings panel.
+    var keyboardMode by remember { mutableStateOf(KeyboardMode.LETTERS) }
+    LaunchedEffect(keyboardVisible) {
+        if (!keyboardVisible && keyboardMode == KeyboardMode.SETTINGS) keyboardMode = KeyboardMode.LETTERS
+    }
 
     Box(modifier) {
         Box(
@@ -125,6 +130,8 @@ fun TouchControlsOverlay(
                 onVoice = onVoice,
                 russian = keyboardRussian,
                 onRussianChange = { keyboardRussian = it },
+                mode = keyboardMode,
+                onModeChange = { keyboardMode = it },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -227,7 +234,7 @@ private val NUMBER_LONG_PRESS = mapOf(
     '6' to '^', '7' to '&', '8' to '*', '9' to '(', '0' to ')'
 )
 
-private enum class KeyboardMode { LETTERS, SYMBOLS, MORE, SETTINGS }
+enum class KeyboardMode { LETTERS, SYMBOLS, MORE, SETTINGS }
 
 private val SYMBOL_ROWS = listOf("1234567890", "!@#$%^&*()", "\"'`_+-=[]{}")
 private val MORE_ROWS = listOf("©®™€£¥¢§", "±×÷≠≤≥∞√", "←→↑↓★☆♥•")
@@ -241,6 +248,8 @@ fun OnScreenKeyboard(
     onVoice: (String) -> Unit = {},
     russian: Boolean = false,
     onRussianChange: (Boolean) -> Unit = {},
+    mode: KeyboardMode = KeyboardMode.LETTERS,
+    onModeChange: (KeyboardMode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val s = dev.spacestation14.launcher.i18n.LocalStrings.current
@@ -255,7 +264,6 @@ fun OnScreenKeyboard(
 
     val langs = settings.languageList()
     var shift by remember { mutableStateOf(false) }
-    var mode by remember { mutableStateOf(KeyboardMode.LETTERS) }
     LaunchedEffect(russianKeyboardEnabled) {
         if (!russianKeyboardEnabled) shift = false
     }
@@ -272,7 +280,7 @@ fun OnScreenKeyboard(
     }
 
     fun switchMode(next: KeyboardMode) {
-        mode = next
+        onModeChange(next)
         shift = false
     }
 

@@ -68,12 +68,17 @@ class WaylandServer(
 
     private val serial = AtomicInteger(1)
     private var listenFd = -1
+    private var started = false
 
     fun nextSerial() = serial.getAndIncrement()
 
+    @Synchronized
     fun start() {
-        listenFd = Native.listen(socketPath)
-        check(listenFd >= 0) { "cannot listen on $socketPath: errno ${-listenFd}" }
+        if (started) return
+        val fd = Native.listen(socketPath)
+        check(fd >= 0) { "cannot listen on $socketPath: errno ${-fd}" }
+        listenFd = fd
+        started = true
         Log.i(TAG, "listening on $socketPath")
         thread(name = "wl-accept", isDaemon = true) {
             while (true) {
