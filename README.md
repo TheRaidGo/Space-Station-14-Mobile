@@ -23,10 +23,12 @@ network behaviour against the official Space Wizards endpoints.
   the .NET runtime, installs the server's RobustToolbox `linux-arm64` build and
   content, then runs the real `Robust.Client.dll` inside the phone.
 - **In-process Wayland compositor** — the guest renders through SDL3/Wayland into
-  an in-process compositor (`wl/`) that blits `wl_shm` buffers into an Android
-  `SurfaceView`. Touch controls sit on top: WASD joystick, look pad, LMB/RMB and
-  action buttons, plus an in-game keyboard (EN/RU, optional) with a Gboard-style
-  symbols tab (`?123`, `=\<`) and a toggle key that closes the keyboard.
+  an in-process compositor (`wl/`) that blits `wl_shm`/dma-buf buffers into an
+  Android `SurfaceView`. Touch controls sit on top: WASD joystick, look pad,
+  LMB/RMB and action buttons, plus a customizable in-game keyboard (EN/RU) with a
+  Gboard-style symbols tab (`?123`, `=\<`), a settings tab (`⚙`) for key size,
+  key/panel opacity, colour themes, one-handed layout, enabled layouts and voice
+  dictation, and a toggle key that closes the keyboard.
 - **Connect hand-off** — builds an `ss14://` / `ss14s://` URI and hands it to an
   installed SS14 client (or any handler) via an Android `ACTION_VIEW` intent.
 
@@ -36,8 +38,10 @@ network behaviour against the official Space Wizards endpoints.
 - The game is the **actual Linux SS14 client**, executed with `proot` in an
   Ubuntu rootfs. `X11/VNC has been removed`; the only display backend is the
   built-in Wayland compositor.
-- The compositor advertises `wl_shm` only (no dma-buf), so it works with a
-  software or Zink renderer and never needs a kernel DRM node.
+- The compositor advertises `wl_shm` and `zwp_linux_dmabuf_v1`; linear,
+  CPU-mappable dmabuf planes are read into the same pixel store as shm, and
+  anything unsupported is refused with `failed` so clients fall back to `wl_shm`.
+  It never needs a kernel DRM node.
 - GPU acceleration is optional and detected per device:
   - **Adreno 6xx+**: Turnip (Vulkan) + Zink;
   - **Mali**: PanVK-kbase (Vulkan) + Zink;
@@ -46,12 +50,16 @@ network behaviour against the official Space Wizards endpoints.
   probe fails.
 - **Languages**: English is the default for non-Russian devices; Russian is
   selected automatically on Russian phones. Settings → Language switches
-  System / English / Русский. Settings → Russian keyboard layout can hide the
-  RU/EN switch; the in-game keyboard also has a Gboard-style symbols tab
-  (`?123`, `=\<`, `ABC`).
+  System / English / Русский. Settings → In-game keyboard (or the `⚙` key in the
+  keyboard itself) customizes key size, key/panel opacity, colour theme,
+  one-handed layout, which layouts (EN/RU) are available and voice dictation,
+  which pastes Android speech-recognition text into the game. The keyboard also
+  has a Gboard-style symbols tab (`?123`, `=\<`, `ABC`).
 - **Performance**: Settings → Performance mode switches to software rendering,
   disables audio/TTS/FPS counter and enables Mesa's shader cache. `wlbridge`
-  uses ARM NEON for shm pixel conversion; content blobs download in parallel.
+  uses ARM NEON for shm pixel conversion and a 4-thread parallel blit for large
+  dirty rects; content blobs download in parallel. A CPU-mappable dmabuf path is
+  advertised as a fallback for clients that prefer it.
 - MainActivity is locked to portrait; GameActivity uses sensor landscape.
 
 ### GPU support

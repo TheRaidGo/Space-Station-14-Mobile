@@ -44,9 +44,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.spacestation14.launcher.BuildConfig
 import dev.spacestation14.launcher.Config
 import dev.spacestation14.launcher.data.local.AppSettings
+import dev.spacestation14.launcher.data.local.KeyboardSettings
 import dev.spacestation14.launcher.di.AppContainer
 import dev.spacestation14.launcher.i18n.Key
 import dev.spacestation14.launcher.i18n.LocalStrings
+import dev.spacestation14.launcher.ui.components.KeyboardSettingsPanel
 import dev.spacestation14.launcher.ui.components.ScreenHeader
 import dev.spacestation14.launcher.ui.components.SectionTitle
 import dev.spacestation14.launcher.ui.factoryOf
@@ -102,6 +104,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settingsStore.setPerformanceMode(enabled) }
     }
 
+    fun setKeyboardSettings(value: KeyboardSettings) {
+        viewModelScope.launch { container.settingsStore.setKeyboardSettings(value) }
+    }
+
     fun clearAll() {
         viewModelScope.launch {
             container.linuxEnvironment.clearContent()
@@ -140,6 +146,8 @@ fun SettingsScreen(container: AppContainer) {
     val viewModel: SettingsViewModel = viewModel(factory = factoryOf { SettingsViewModel(container) })
     val s = LocalStrings.current
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val keyboard by container.settingsStore.keyboardSettings
+        .collectAsStateWithLifecycle(initialValue = KeyboardSettings())
     val context = LocalContext.current
 
     var hubUrl by remember(state.settings.hubUrl) { mutableStateOf(state.settings.hubUrl) }
@@ -362,6 +370,14 @@ fun SettingsScreen(container: AppContainer) {
                     onCheckedChange = { viewModel.setPerformanceMode(it) }
                 )
             }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider()
+
+            KeyboardSettingsPanel(
+                settings = keyboard,
+                onChange = { viewModel.setKeyboardSettings(it) }
+            )
 
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()

@@ -7,3 +7,4 @@ find_library(log-lib log)
 find_library(android-lib android)
 
 target_link_libraries(wlbridge ${log-lib} ${android-lib})
+target_compile_options(wlbridge PRIVATE -pthread)

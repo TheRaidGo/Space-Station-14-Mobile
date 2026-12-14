@@ -1,12 +1,16 @@
 package dev.spacestation14.launcher.ui.game
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.speech.RecognizerIntent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -28,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +51,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spacestation14.launcher.SS14Application
 import dev.spacestation14.launcher.data.local.AppSettings
+import dev.spacestation14.launcher.data.local.KeyboardSettings
 import dev.spacestation14.launcher.di.AppContainer
 import dev.spacestation14.launcher.i18n.Key
 import dev.spacestation14.launcher.i18n.LocalStrings
@@ -59,6 +65,7 @@ import dev.spacestation14.launcher.wl.WlServer
 import dev.spacestation14.launcher.wl.WlWindowView
 import dev.spacestation14.launcher.wl.XdgToplevel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Shows the running Linux app through the in-process Wayland compositor.
@@ -66,8 +73,19 @@ import kotlinx.coroutines.delay
  */
 class GameActivity : ComponentActivity() {
 
+    private lateinit var voiceLauncher: ActivityResultLauncher<Intent>
+    private var voiceConsumer: ((String) -> Unit)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        voiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                val text = result.data
+                    ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                    ?.firstOrNull()
+                if (!text.isNullOrBlank()) voiceConsumer?.invoke(text)
+            }
+        }
         instance = java.lang.ref.WeakReference(this)
         enableEdgeToEdge()
         applyImmersive()
@@ -77,18 +95,44 @@ class GameActivity : ComponentActivity() {
         }
         val container = (application as SS14Application).container
         setContent {
+            val scope = rememberCoroutineScope()
             LocalizedContent(container) {
                 SS14Theme {
                     val settings by container.settingsStore.settings
                         .collectAsStateWithLifecycle(initialValue = AppSettings())
+                    val keyboardSettings by container.settingsStore.keyboardSettings
+                        .collectAsStateWithLifecycle(initialValue = KeyboardSettings())
                     GameScreen(
                         container = container,
                         resolution = settings.resolution,
                         russianKeyboard = settings.russianKeyboard,
+                        keyboardSettings = keyboardSettings,
+                        onKeyboardSettingsChange = {
+                            scope.launch { container.settingsStore.setKeyboardSettings(it) }
+                        },
+                        onVoice = { language -> startVoice(language) },
+                        registerVoiceConsumer = { voiceConsumer = it },
                         onExit = { finish() }
                     )
                 }
             }
+        }
+    }
+
+    /** Ask Android speech recognition for text and paste the result into the game. */
+    private fun startVoice(language: String) {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (language == "ru") "ru-RU" else "en-US")
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            voiceLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            // No speech recognizer installed; the mic key simply does nothing.
         }
     }
 
@@ -157,6 +201,10 @@ private fun GameScreen(
     container: AppContainer,
     resolution: String,
     russianKeyboard: Boolean,
+    keyboardSettings: KeyboardSettings,
+    onKeyboardSettingsChange: (KeyboardSettings) -> Unit,
+    onVoice: (String) -> Unit,
+    registerVoiceConsumer: (((String) -> Unit)?) -> Unit,
     onExit: () -> Unit
 ) {
     var keyboardVisible by remember { mutableStateOf(false) }
@@ -169,6 +217,10 @@ private fun GameScreen(
         wl = container.wlServer,
         resolution = resolution,
         russianKeyboard = russianKeyboard,
+        keyboardSettings = keyboardSettings,
+        onKeyboardSettingsChange = onKeyboardSettingsChange,
+        onVoice = onVoice,
+        registerVoiceConsumer = registerVoiceConsumer,
         keyboardVisible = keyboardVisible,
         onKeyboardVisibleChange = { keyboardVisible = it },
         onExit = onExit,
@@ -183,6 +235,10 @@ private fun WaylandGame(
     wl: WlServer,
     resolution: String,
     russianKeyboard: Boolean,
+    keyboardSettings: KeyboardSettings,
+    onKeyboardSettingsChange: (KeyboardSettings) -> Unit,
+    onVoice: (String) -> Unit,
+    registerVoiceConsumer: (((String) -> Unit)?) -> Unit,
     keyboardVisible: Boolean,
     onKeyboardVisibleChange: (Boolean) -> Unit,
     onExit: () -> Unit,
@@ -192,6 +248,10 @@ private fun WaylandGame(
     var window by remember { mutableStateOf(wl.window) }
     var stuck by remember { mutableStateOf(false) }
     val input = remember(wl) { WlInputTarget(wl) }
+    DisposableEffect(input, registerVoiceConsumer) {
+        registerVoiceConsumer { text -> input.paste(text) }
+        onDispose { registerVoiceConsumer(null) }
+    }
     val context = LocalContext.current
     val (internalW, internalH) = WaylandOutput.sizeOf(resolution)
     val view = remember { WlWindowView(context, wl) }
@@ -292,7 +352,10 @@ private fun WaylandGame(
             modifier = Modifier.fillMaxSize(),
             keyboardVisible = keyboardVisible,
             onKeyboardVisibleChange = onKeyboardVisibleChange,
-            russianKeyboardEnabled = russianKeyboard
+            russianKeyboardEnabled = russianKeyboard,
+            keyboardSettings = keyboardSettings,
+            onKeyboardSettingsChange = onKeyboardSettingsChange,
+            onVoice = onVoice
         )
 
         if (stuck && window == null) {

@@ -591,7 +591,9 @@ class LinuxEnvironment(
         if (!haveContent) {
             onLine("Clearing content for reinstall…")
             resources.deleteRecursively()
-            File(rootfsDir, "root/.ss14-blobs").deleteRecursively()
+            // .ss14-blobs is content-addressed: keep it across server updates so only the
+            // blobs that actually changed are downloaded again.
+            onLine("Reusing cached blobs where possible…")
         }
 
         onLine("Syncing engine to /root/ss14…")
@@ -848,6 +850,16 @@ class LinuxEnvironment(
             }
             if (done / 2000 != (done - paths.size) / 2000) onLine("Materializing: $done/$total")
         }
+        // Drop blobs from older server versions so the cache stays bounded.
+        val keep = hashToPaths.keys
+        var removed = 0
+        blobDir.listFiles()?.forEach { file ->
+            if (file.name !in keep) {
+                file.delete()
+                removed++
+            }
+        }
+        if (removed > 0) onLine("Removed $removed obsolete cached blobs")
     }
 
     private fun hasBlob(blobDir: File, hash: String): Boolean =

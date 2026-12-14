@@ -284,9 +284,15 @@ class LaunchController(
                 append(" --ss14-address '$address'")
                 append(" --cvar display.compat=false")
                 append(" --cvar launch.launcher=true")
+                append(" --cvar net.max_connections=4")
                 if (settings.performanceMode) {
                     append(" --cvar tts.enabled=false")
                     append(" --cvar hud.fps_counter_visible=false")
+                    append(" --cvar light.soft_shadows=false")
+                    append(" --cvar light.blur=false")
+                    append(" --cvar light.ambient_occlusion=false")
+                    append(" --cvar parallax.low_quality=true")
+                    append(" --cvar particles.quality=0")
                 }
                 engineVersion.takeIf { it.isNotBlank() }?.let { append(" --cvar build.engine_version=$it") }
                 manifestHash?.let { append(" --cvar build.manifest_hash=$it") }

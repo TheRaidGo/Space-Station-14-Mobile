@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -331,35 +332,33 @@ JNIEXPORT void JNICALL FN(windowClear)(JNIEnv *env, jclass cls, jlong ptr, jintA
     }
 }
 
-JNIEXPORT void JNICALL FN(windowBlit)(JNIEnv *env, jclass cls, jlong ptr, jlong store, jint dx, jint dy, jint dw, jint dh,
-                                      jboolean opaque) {
-    Window *win = (Window *) (intptr_t) ptr;
-    Store *st = (Store *) (intptr_t) store;
-    if (!win->locked || !st || dw <= 0 || dh <= 0) return;
-    int x0 = max_i(dx, win->dirty.left), y0 = max_i(dy, win->dirty.top);
-    int x1 = min_i(dx + dw, win->dirty.right), y1 = min_i(dy + dh, win->dirty.bottom);
-    if (x0 >= x1 || y0 >= y1) return;
-    opaque = opaque || !st->translucent;
+typedef struct {
+    Window *win;
+    Store *st;
+    int x0, x1, y0, y1, dx, dy, dw;
+    int opaque, scaled;
+    uint32_t sx, sy;
+} BlitJob;
+
+static void blit_rows(BlitJob *j) {
+    Window *win = j->win;
+    Store *st = j->st;
     uint32_t *px = win->buf.bits;
-    int scaled = dw != st->width || dh != st->height;
-    uint32_t sx = ((uint32_t) st->width << 16) / (uint32_t) dw;
-    uint32_t sy = ((uint32_t) st->height << 16) / (uint32_t) dh;
-    for (int y = y0; y < y1; y++) {
-        int srcY = scaled ? (int) (((uint32_t) (y - dy) * sy) >> 16) : y - dy;
+    for (int y = j->y0; y < j->y1; y++) {
+        int srcY = j->scaled ? (int) (((uint32_t) (y - j->dy) * j->sy) >> 16) : y - j->dy;
         const uint32_t *src = st->px + (size_t) srcY * st->width;
         uint32_t *dst = px + (size_t) y * win->buf.stride;
-        if (!scaled && opaque) {
-            memcpy(dst + x0, src + (x0 - dx), (size_t) (x1 - x0) * 4);
+        if (!j->scaled && j->opaque) {
+            memcpy(dst + j->x0, src + (j->x0 - j->dx), (size_t) (j->x1 - j->x0) * 4);
             continue;
         }
-        int x = x0;
+        int x = j->x0;
 #if defined(__aarch64__)
-        // Premultiplied source-over for four pixels at a time (the common 1:1 case).
-        if (!scaled && !opaque) {
+        if (!j->scaled && !j->opaque) {
             const uint8x16_t alpha_idx = {3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15};
             const uint8x16_t opaque_alpha = {0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255};
-            for (; x + 4 <= x1;) {
-                const uint32_t *sp = src + (x - dx);
+            for (; x + 4 <= j->x1;) {
+                const uint32_t *sp = src + (x - j->dx);
                 uint8x16_t vs = vld1q_u8((const uint8_t *) sp);
                 uint8x16_t va = vqtbl1q_u8(alpha_idx, vs);
                 if (vminvq_u8(va) == 255) {
@@ -379,19 +378,19 @@ JNIEXPORT void JNICALL FN(windowBlit)(JNIEnv *env, jclass cls, jlong ptr, jlong 
             }
         }
 #endif
-        for (; x < x1;) {
-            if (!scaled) {
+        for (; x < j->x1;) {
+            if (!j->scaled) {
                 int end = x;
-                while (end < x1 && src[end - dx] >= 0xff000000u) end++;
+                while (end < j->x1 && src[end - j->dx] >= 0xff000000u) end++;
                 if (end > x) {
-                    memcpy(dst + x, src + (x - dx), (size_t) (end - x) * 4);
+                    memcpy(dst + x, src + (x - j->dx), (size_t) (end - x) * 4);
                     x = end;
                     continue;
                 }
             }
-            uint32_t s = src[scaled ? (int) (((uint32_t) (x - dx) * sx) >> 16) : x - dx];
+            uint32_t s = src[j->scaled ? (int) (((uint32_t) (x - j->dx) * j->sx) >> 16) : x - j->dx];
             uint32_t a = s >> 24;
-            if (opaque || a == 255) {
+            if (j->opaque || a == 255) {
                 dst[x] = s;
             } else if (a != 0 && win->translucent) {
                 uint32_t d = dst[x], k = 255 - a;
@@ -406,6 +405,52 @@ JNIEXPORT void JNICALL FN(windowBlit)(JNIEnv *env, jclass cls, jlong ptr, jlong 
             }
             x++;
         }
+    }
+}
+
+static void *blit_worker(void *arg) {
+    blit_rows((BlitJob *) arg);
+    return NULL;
+}
+
+JNIEXPORT void JNICALL FN(windowBlit)(JNIEnv *env, jclass cls, jlong ptr, jlong store, jint dx, jint dy, jint dw, jint dh,
+                                      jboolean opaque) {
+    Window *win = (Window *) (intptr_t) ptr;
+    Store *st = (Store *) (intptr_t) store;
+    if (!win->locked || !st || dw <= 0 || dh <= 0) return;
+    int x0 = max_i(dx, win->dirty.left), y0 = max_i(dy, win->dirty.top);
+    int x1 = min_i(dx + dw, win->dirty.right), y1 = min_i(dy + dh, win->dirty.bottom);
+    if (x0 >= x1 || y0 >= y1) return;
+
+    BlitJob job = {
+        .win = win, .st = st,
+        .x0 = x0, .x1 = x1, .y0 = y0, .y1 = y1,
+        .dx = dx, .dy = dy, .dw = dw,
+        .opaque = opaque || !st->translucent,
+        .scaled = dw != st->width || dh != st->height,
+        .sx = ((uint32_t) st->width << 16) / (uint32_t) dw,
+        .sy = ((uint32_t) st->height << 16) / (uint32_t) dh,
+    };
+
+    int rows = y1 - y0;
+    if (rows >= 16 && (x1 - x0) >= 256) {
+        enum { N = 4 };
+        pthread_t created[N];
+        BlitJob jobs[N];
+        int ncreated = 0;
+        for (int i = 0; i < N; i++) {
+            jobs[i] = job;
+            jobs[i].y0 = y0 + rows * i / N;
+            jobs[i].y1 = y0 + rows * (i + 1) / N;
+            if (i + 1 < N && pthread_create(&created[ncreated], NULL, blit_worker, &jobs[i]) == 0) {
+                ncreated++;
+            } else {
+                blit_rows(&jobs[i]); // last chunk (or failed create) on this thread
+            }
+        }
+        for (int i = 0; i < ncreated; i++) pthread_join(created[i], NULL);
+    } else {
+        blit_rows(&job);
     }
 }
 

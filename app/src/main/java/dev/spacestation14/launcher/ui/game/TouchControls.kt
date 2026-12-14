@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -38,6 +40,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,6 +48,10 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import dev.spacestation14.launcher.data.local.KeyboardSettings
+import dev.spacestation14.launcher.data.local.languageList
+import dev.spacestation14.launcher.data.local.palette
+import dev.spacestation14.launcher.ui.components.KeyboardSettingsPanel
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -59,7 +66,10 @@ fun TouchControlsOverlay(
     modifier: Modifier = Modifier,
     keyboardVisible: Boolean,
     onKeyboardVisibleChange: (Boolean) -> Unit,
-    russianKeyboardEnabled: Boolean = true
+    russianKeyboardEnabled: Boolean = true,
+    keyboardSettings: KeyboardSettings = KeyboardSettings(),
+    onKeyboardSettingsChange: (KeyboardSettings) -> Unit = {},
+    onVoice: (String) -> Unit = {},
 ) {
     val pressedMove = remember { mutableSetOf<GameKey>() }
     var joyDelta by remember { mutableStateOf(Offset.Zero) }
@@ -98,6 +108,9 @@ fun TouchControlsOverlay(
             OnScreenKeyboard(
                 input = input,
                 russianKeyboardEnabled = russianKeyboardEnabled,
+                settings = keyboardSettings,
+                onSettingsChange = onKeyboardSettingsChange,
+                onVoice = onVoice,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -200,7 +213,7 @@ private val NUMBER_LONG_PRESS = mapOf(
     '6' to '^', '7' to '&', '8' to '*', '9' to '(', '0' to ')'
 )
 
-private enum class KeyboardMode { LETTERS, SYMBOLS, MORE }
+private enum class KeyboardMode { LETTERS, SYMBOLS, MORE, SETTINGS }
 
 private val SYMBOL_ROWS = listOf("1234567890", "!@#$%^&*()", "\"'`_+-=[]{}")
 private val MORE_ROWS = listOf("©®™€£¥¢§", "±×÷≠≤≥∞√", "←→↑↓★☆♥•")
@@ -209,13 +222,28 @@ private val MORE_ROWS = listOf("©®™€£¥¢§", "±×÷≠≤≥∞√", "�
 fun OnScreenKeyboard(
     input: GameInputTarget,
     russianKeyboardEnabled: Boolean = true,
+    settings: KeyboardSettings = KeyboardSettings(),
+    onSettingsChange: (KeyboardSettings) -> Unit = {},
+    onVoice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val s = dev.spacestation14.launcher.i18n.LocalStrings.current
     val clipboard = LocalClipboardManager.current
-    var russian by remember { mutableStateOf(false) }
+    val palette = settings.palette()
+    val accent = Color(palette.accent)
+    val panelColor = Color(palette.background).copy(alpha = settings.bgAlpha.coerceIn(0, 100) / 100f)
+    val keyAlpha = settings.keyAlpha.coerceIn(2, 100) / 100f
+    val scale = settings.keySize.coerceIn(60, 180) / 100f
+    val keyHeight = (40f * scale).dp
+    val compactHeight = (30f * scale).dp
+
+    val langs = settings.languageList()
+    var russian by remember { mutableStateOf(settings.defaultLanguage == "ru" && "ru" in langs) }
     var shift by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(KeyboardMode.LETTERS) }
+    LaunchedEffect(langs) {
+        if (langs.size == 1) russian = "ru" in langs
+    }
     LaunchedEffect(russianKeyboardEnabled) {
         if (!russianKeyboardEnabled) {
             russian = false
@@ -231,6 +259,7 @@ fun OnScreenKeyboard(
         }
         KeyboardMode.SYMBOLS -> SYMBOL_ROWS
         KeyboardMode.MORE -> MORE_ROWS
+        KeyboardMode.SETTINGS -> emptyList()
     }
 
     fun switchMode(next: KeyboardMode) {
@@ -238,127 +267,177 @@ fun OnScreenKeyboard(
         shift = false
     }
 
+    val startPad = if (settings.oneHanded == "right") 96.dp else 0.dp
+    val endPad = if (settings.oneHanded == "left") 96.dp else 0.dp
+
     Surface(
         modifier = modifier,
-        color = Color(0xCC101018),
+        color = panelColor,
         contentColor = Color.White,
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            modifier = Modifier
+                .padding(start = startPad, end = endPad)
+                .padding(horizontal = 6.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (mode == KeyboardMode.SETTINGS) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height((280f * scale).dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    KeyboardSettingsPanel(settings, onSettingsChange)
+                }
                 KbKey(
-                    label = "Esc",
-                    modifier = Modifier.width(54.dp).height(32.dp),
-                    compact = true,
-                    onClick = { tap(input, GameKeys.Escape) }
+                    label = "✔ " + s[dev.spacestation14.launcher.i18n.Key.KB_DONE],
+                    modifier = Modifier.fillMaxWidth().height(compactHeight),
+                    height = compactHeight, alpha = keyAlpha, accent = accent,
+                    onClick = { switchMode(KeyboardMode.LETTERS) }
                 )
-                KbKey(
-                    label = "Copy",
-                    modifier = Modifier.width(54.dp).height(32.dp),
-                    compact = true,
-                    onClick = { input.copy() }
-                )
-                KbKey(
-                    label = "Paste",
-                    modifier = Modifier.width(54.dp).height(32.dp),
-                    compact = true,
-                    onClick = {
-                        val text = clipboard.getText()?.text
-                        if (!text.isNullOrEmpty()) input.paste(text)
-                    }
-                )
-            }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    KbKey(
+                        label = "Esc",
+                        modifier = Modifier.width(54.dp),
+                        height = compactHeight, alpha = keyAlpha, accent = accent,
+                        compact = true,
+                        onClick = { tap(input, GameKeys.Escape) }
+                    )
+                    KbKey(
+                        label = "Copy",
+                        modifier = Modifier.width(54.dp),
+                        height = compactHeight, alpha = keyAlpha, accent = accent,
+                        compact = true,
+                        onClick = { input.copy() }
+                    )
+                    KbKey(
+                        label = "Paste",
+                        modifier = Modifier.width(54.dp),
+                        height = compactHeight, alpha = keyAlpha, accent = accent,
+                        compact = true,
+                        onClick = {
+                            val text = clipboard.getText()?.text
+                            if (!text.isNullOrEmpty()) input.paste(text)
+                        }
+                    )
+                }
 
-            rows.forEach { row ->
+                rows.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        row.forEach { ch ->
+                            val variants = when (mode) {
+                                KeyboardMode.LETTERS -> if (russian) {
+                                    RU_LONG_PRESS[ch]?.let { listOf(if (shift) it.uppercaseChar() else it) }
+                                        ?: emptyList()
+                                } else emptyList()
+                                KeyboardMode.SYMBOLS -> NUMBER_LONG_PRESS[ch]?.let { listOf(it) } ?: emptyList()
+                                KeyboardMode.MORE -> emptyList()
+                                KeyboardMode.SETTINGS -> emptyList()
+                            }
+                            val label = if (mode == KeyboardMode.LETTERS && shift) ch.uppercaseChar().toString() else ch.toString()
+                            KbKey(
+                                label = label,
+                                modifier = Modifier.weight(1f),
+                                height = keyHeight, alpha = keyAlpha, accent = accent,
+                                variants = variants,
+                                onClick = {
+                                    input.typeChar(if (mode == KeyboardMode.LETTERS && shift) ch.uppercaseChar() else ch)
+                                },
+                                onVariant = { input.typeChar(it) }
+                            )
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    row.forEach { ch ->
-                        val variants = when (mode) {
-                            KeyboardMode.LETTERS -> if (russian) {
-                                RU_LONG_PRESS[ch]?.let { listOf(if (shift) it.uppercaseChar() else it) }
-                                    ?: emptyList()
-                            } else emptyList()
-                            KeyboardMode.SYMBOLS -> NUMBER_LONG_PRESS[ch]?.let { listOf(it) } ?: emptyList()
-                            KeyboardMode.MORE -> emptyList()
-                        }
-                        val label = if (mode == KeyboardMode.LETTERS && shift) ch.uppercaseChar().toString() else ch.toString()
-                        KbKey(
-                            label = label,
-                            modifier = Modifier.weight(1f),
-                            variants = variants,
-                            onClick = {
-                                input.typeChar(if (mode == KeyboardMode.LETTERS && shift) ch.uppercaseChar() else ch)
-                            },
-                            onVariant = { input.typeChar(it) }
-                        )
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                KbKey(
-                    label = if (mode == KeyboardMode.LETTERS) "?123" else "ABC",
-                    modifier = Modifier.weight(1.2f),
-                    onClick = {
-                        switchMode(
-                            if (mode == KeyboardMode.LETTERS) KeyboardMode.SYMBOLS else KeyboardMode.LETTERS
-                        )
-                    }
-                )
-                if (mode == KeyboardMode.LETTERS) {
                     KbKey(
-                        label = if (russian) "RU" else "EN",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            if (russianKeyboardEnabled) {
-                                russian = !russian
-                                shift = false
-                            }
-                        }
-                    )
-                    KbKey(
-                        label = "⇧",
-                        modifier = Modifier.weight(1f),
-                        highlighted = shift,
-                        onClick = { shift = !shift }
-                    )
-                } else {
-                    KbKey(
-                        label = if (mode == KeyboardMode.SYMBOLS) "=\\<" else "?123",
-                        modifier = Modifier.weight(1f),
+                        label = if (mode == KeyboardMode.LETTERS) "?123" else "ABC",
+                        modifier = Modifier.weight(1.2f),
+                        height = keyHeight, alpha = keyAlpha, accent = accent,
                         onClick = {
                             switchMode(
-                                if (mode == KeyboardMode.SYMBOLS) KeyboardMode.MORE else KeyboardMode.SYMBOLS
+                                if (mode == KeyboardMode.LETTERS) KeyboardMode.SYMBOLS else KeyboardMode.LETTERS
                             )
                         }
                     )
+                    if (mode == KeyboardMode.LETTERS) {
+                        if (langs.size > 1) {
+                            KbKey(
+                                label = if (russian) "RU" else "EN",
+                                modifier = Modifier.weight(1f),
+                                height = keyHeight, alpha = keyAlpha, accent = accent,
+                                onClick = {
+                                    if (russianKeyboardEnabled) {
+                                        russian = !russian
+                                        shift = false
+                                    }
+                                }
+                            )
+                        }
+                        KbKey(
+                            label = "⇧",
+                            modifier = Modifier.weight(1f),
+                            height = keyHeight, alpha = keyAlpha, accent = accent,
+                            highlighted = shift,
+                            onClick = { shift = !shift }
+                        )
+                    } else {
+                        KbKey(
+                            label = if (mode == KeyboardMode.SYMBOLS) "=\\<" else "?123",
+                            modifier = Modifier.weight(1f),
+                            height = keyHeight, alpha = keyAlpha, accent = accent,
+                            onClick = {
+                                switchMode(
+                                    if (mode == KeyboardMode.SYMBOLS) KeyboardMode.MORE else KeyboardMode.SYMBOLS
+                                )
+                            }
+                        )
+                    }
+                    if (settings.voice) {
+                        KbKey(
+                            label = "🎤",
+                            modifier = Modifier.weight(1f),
+                            height = keyHeight, alpha = keyAlpha, accent = accent,
+                            onClick = { onVoice(settings.defaultLanguage) }
+                        )
+                    }
+                    KbKey(
+                        label = s[dev.spacestation14.launcher.i18n.Key.TOUCH_SPACE],
+                        modifier = Modifier.weight(4f),
+                        height = keyHeight, alpha = keyAlpha, accent = accent,
+                        onClick = { input.typeChar(' ') }
+                    )
+                    KbKey(
+                        label = "⌫",
+                        modifier = Modifier.weight(1.2f),
+                        height = keyHeight, alpha = keyAlpha, accent = accent,
+                        onClick = { tap(input, GameKeys.Backspace) }
+                    )
+                    KbKey(
+                        label = "⏎",
+                        modifier = Modifier.weight(1.2f),
+                        height = keyHeight, alpha = keyAlpha, accent = accent,
+                        onClick = { tap(input, GameKeys.Enter) }
+                    )
+                    KbKey(
+                        label = "⚙",
+                        modifier = Modifier.weight(1f),
+                        height = keyHeight, alpha = keyAlpha, accent = accent,
+                        onClick = { switchMode(KeyboardMode.SETTINGS) }
+                    )
                 }
-                KbKey(
-                    label = s[dev.spacestation14.launcher.i18n.Key.TOUCH_SPACE],
-                    modifier = Modifier.weight(4f),
-                    onClick = { input.typeChar(' ') }
-                )
-                KbKey(
-                    label = "⌫",
-                    modifier = Modifier.weight(1.2f),
-                    onClick = { tap(input, GameKeys.Backspace) }
-                )
-                KbKey(
-                    label = "⏎",
-                    modifier = Modifier.weight(1.2f),
-                    onClick = { tap(input, GameKeys.Enter) }
-                )
             }
         }
     }
@@ -370,6 +449,9 @@ private fun KbKey(
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
     compact: Boolean = false,
+    height: Dp = 40.dp,
+    alpha: Float = 0.14f,
+    accent: Color = Color.White,
     variants: List<Char> = emptyList(),
     onClick: () -> Unit,
     onVariant: (Char) -> Unit = {}
@@ -380,17 +462,18 @@ private fun KbKey(
     val currentVariant = androidx.compose.runtime.rememberUpdatedState(onVariant)
     val currentVariants = androidx.compose.runtime.rememberUpdatedState(variants)
     val popupOffset = with(LocalDensity.current) { 54.dp.roundToPx() }
-    val alpha = when {
-        pressed -> 0.5f
-        highlighted -> 0.38f
-        else -> 0.14f
+    val background = when {
+        pressed -> accent.copy(alpha = 0.55f)
+        highlighted -> accent.copy(alpha = 0.35f)
+        else -> Color.White.copy(alpha = alpha)
     }
     Box(modifier = modifier) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(height)
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color.White.copy(alpha = alpha))
+                .background(background)
                 .pointerInput(Unit) {
                     val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                     awaitEachGesture {
@@ -411,13 +494,12 @@ private fun KbKey(
                         }
                         pressed = false
                     }
-                }
-                .padding(vertical = if (compact) 3.dp else 10.dp),
+                },
             contentAlignment = Alignment.Center
         ) {
             Text(
                 label,
-                color = Color.White,
+                color = if (highlighted) accent else Color.White,
                 fontWeight = FontWeight.Medium,
                 fontSize = if (compact) 12.sp else 16.sp
             )

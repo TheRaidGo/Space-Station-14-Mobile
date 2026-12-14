@@ -56,6 +56,7 @@ app/src/main/java/dev/spacestation14/launcher/
 │   ├── Wire.kt               # маршалинг протокола (Args/Event)
 │   ├── Client.kt             # соединение, диспетчеризация, очередь событий
 │   ├── Compositor.kt         # wl_surface/wl_shm/wl_subsurface, PixelStore
+│   ├── Dmabuf.kt             # zwp_linux_dmabuf_v1, линейные mappable plane -> GuestBuffer
 │   ├── XdgShell.kt           # xdg_wm_base/toplevel/popup, decorations
 │   ├── Seat.kt               # wl_seat/pointer/keyboard/touch/output
 │   ├── Input.kt              # фокус, клавиши, указатель, тач, text-input
@@ -252,6 +253,7 @@ SDL3 client ──unix socket──> WaylandServer (Kotlin, threads)
 - `BufferDamage` помнит по каждому Android-буферу (id адреса + canary), что он
   не видел, и перерисовывает только это. Иначе SurfaceFlinger копирует весь кадр —
   дороже всей отрисовки.
+- `wlbridge` использует NEON для swizzle/альфы и 4 потока для больших прямоугольников повреждения.
 - `WindowRenderer` **не ограничивает частоту кадров**: frame-callback-ы идут
   с частотой экрана. Искусственный лимит (~40 FPS), бывший в старой версии,
   приводил к `eng: MainLoop: Cannot keep up!` и рывкам в клиенте.

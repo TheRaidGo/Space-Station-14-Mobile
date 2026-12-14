@@ -8,6 +8,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.spacestation14.launcher.Config
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -43,6 +46,7 @@ class SettingsStore(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language")
         val RUSSIAN_KEYBOARD = booleanPreferencesKey("russian_keyboard")
         val PERFORMANCE_MODE = booleanPreferencesKey("performance_mode")
+        val KEYBOARD = stringPreferencesKey("keyboard_settings")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data
@@ -110,6 +114,20 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setRussianKeyboard(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.RUSSIAN_KEYBOARD] = enabled }
+    }
+
+    private val keyboardJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    val keyboardSettings: Flow<KeyboardSettings> = context.settingsDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
+            prefs[Keys.KEYBOARD]?.let { raw ->
+                runCatching { keyboardJson.decodeFromString<KeyboardSettings>(raw) }.getOrNull()
+            } ?: KeyboardSettings()
+        }
+
+    suspend fun setKeyboardSettings(value: KeyboardSettings) {
+        context.settingsDataStore.edit { it[Keys.KEYBOARD] = keyboardJson.encodeToString(value) }
     }
 
     suspend fun setPerformanceMode(enabled: Boolean) {
