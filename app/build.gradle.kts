@@ -13,8 +13,8 @@ android {
         applicationId = "dev.spacestation14.launcher"
         minSdk = 26
         targetSdk = 28
-        versionCode = 6
-        versionName = "0.4.1 hotfix"
+        versionCode = 7
+        versionName = "0.4.2 hotfix"
 
         ndk {
             abiFilters += "arm64-v8a"

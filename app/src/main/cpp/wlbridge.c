@@ -145,12 +145,16 @@ JNIEXPORT void JNICALL FN(munmap)(JNIEnv *env, jclass cls, jlong ptr, jint size)
 // frame, so a bad client buffer can never kill the whole app.
 static __thread sigjmp_buf *fault_jmp;
 static __thread volatile int fault_signo;
+static __thread volatile void *fault_addr;
 static struct sigaction old_fault[NSIG];
 static int fault_guard_installed;
 
 static void on_fault(int sig, siginfo_t *info, void *ctx) {
     if (fault_jmp) {
+        // Signal handlers may only touch async-signal-safe code: record and leave. Logging from
+        // here could deadlock the thread (the log mutex) and freeze rendering.
         fault_signo = sig;
+        fault_addr = info ? info->si_addr : NULL;
         siglongjmp(*fault_jmp, 1);
     }
     // Not inside a guarded copy: restore the previous handler and let the crash report normally.
@@ -262,7 +266,17 @@ JNIEXPORT jint JNICALL FN(storeCopy)(JNIEnv *env, jclass cls, jlong shm, jint of
             }
         }
     } else {
-        __android_log_print(ANDROID_LOG_WARN, TAG, "fault (signal %d) reading client buffer", fault_signo);
+        // Logged here, in normal context: the handler itself must stay async-signal-safe.
+        static int fault_count;
+        int n = __atomic_add_fetch(&fault_count, 1, __ATOMIC_RELAXED);
+        if (n <= 20 || (n % 500) == 0) {
+            __android_log_print(ANDROID_LOG_WARN, TAG,
+                "client buffer fault #%d sig=%d addr=%p offset=%d stride=%d buf=%dx%d store=%dx%d count=%d"
+                " rect0=[%d,%d,%d,%d]",
+                n, fault_signo, fault_addr, offset, stride, bufW, bufH, st->width, st->height, count,
+                count > 0 ? rects[0] : 0, count > 0 ? rects[1] : 0,
+                count > 0 ? rects[2] : 0, count > 0 ? rects[3] : 0);
+        }
         result = -1;
     }
     fault_jmp = NULL;

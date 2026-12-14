@@ -2,6 +2,7 @@ package dev.spacestation14.launcher.wl
 
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Choreographer
 import androidx.annotation.AnyThread
 import java.util.concurrent.atomic.AtomicBoolean
@@ -139,16 +140,21 @@ class WindowRenderer(
 
     private fun frame(nanos: Long) {
         frameRequested.set(false)
-        lock.withLock {
-            if (native == 0L && gl == 0L) return
-            val layers = synchronized(server) { buildScene() }
-            redrawAll = if (gl != 0L) !drawGpu(layers) else collectDirty(layers) && !draw(layers)
-            drawn = layers
-            scene = layers
-        }
-        synchronized(server) {
-            val time = (nanos / 1_000_000).toInt()
-            for (l in scene) l.surface.flushFrames(time)
+        try {
+            lock.withLock {
+                if (native == 0L && gl == 0L) return
+                val layers = synchronized(server) { buildScene() }
+                redrawAll = if (gl != 0L) !drawGpu(layers) else collectDirty(layers) && !draw(layers)
+                drawn = layers
+                scene = layers
+            }
+            synchronized(server) {
+                val time = (nanos / 1_000_000).toInt()
+                for (l in scene) l.surface.flushFrames(time)
+            }
+        } catch (t: Throwable) {
+            // A bad frame must not stop the compositor for good: the next commit re-arms us.
+            Log.w("WlWindowView", "frame failed: ${t.message}")
         }
     }
 
