@@ -252,8 +252,9 @@ SDL3 client ──unix socket──> WaylandServer (Kotlin, threads)
 - `BufferDamage` помнит по каждому Android-буферу (id адреса + canary), что он
   не видел, и перерисовывает только это. Иначе SurfaceFlinger копирует весь кадр —
   дороже всей отрисовки.
-- `WindowRenderer` ограничивает FPS (`MIN_INTERVAL`) — под proot софтверный
-  рендер не должен следовать за 120 Гц.
+- `WindowRenderer` **не ограничивает частоту кадров**: frame-callback-ы идут
+  с частотой экрана. Искусственный лимит (~40 FPS), бывший в старой версии,
+  приводил к `eng: MainLoop: Cannot keep up!` и рывкам в клиенте.
 
 ### Один toplevel
 
@@ -381,6 +382,8 @@ adb shell am start -n dev.spacestation14.launcher/.MainActivity \
     вызывай `LaunchController.consumeGameStarted()`, иначе при возврате лаунчера
     `LaunchedEffect` сработает снова и откроет **второе такое же окно**.
 12. Секреты/токены не логируются (в лог идут только адреса и код).
+13. Не добавляй искусственный лимит FPS в `WindowRenderer`: клиент считает тикрейт
+    по frame-callback-ам, и потолок в 40 Гц даёт `MainLoop: Cannot keep up!` и рывки.
 
 ---
 

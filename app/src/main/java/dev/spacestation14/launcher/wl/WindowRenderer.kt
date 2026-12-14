@@ -52,8 +52,6 @@ class WindowRenderer(
     private val window: XdgToplevel,
     private val translucent: Boolean = false,
 ) {
-    private var lastFrame = 0L
-
     private val thread = HandlerThread("wl-render").apply { start() }
     private val handler = Handler(thread.looper)
     private var choreographer: Choreographer? = null
@@ -127,11 +125,6 @@ class WindowRenderer(
     }
 
     private fun frame(nanos: Long) {
-        if (nanos - lastFrame < MIN_INTERVAL) {
-            choreographer?.postFrameCallback(callback)
-            return
-        }
-        lastFrame = nanos
         frameRequested.set(false)
         lock.withLock {
             if (native == 0L) return
@@ -261,9 +254,4 @@ class WindowRenderer(
     }
 
     val hasPopups get() = scene.any { it.inPopup }
-
-    private companion object {
-        /** Linux apps draw in software under proot: following a 120 Hz screen took twice the CPU and battery. */
-        const val MIN_INTERVAL = 1_000_000_000L / 60 * 3 / 4
-    }
 }
