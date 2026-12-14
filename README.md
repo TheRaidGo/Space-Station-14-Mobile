@@ -55,12 +55,21 @@ network behaviour against the official Space Wizards endpoints.
   one-handed layout, which layouts (EN/RU) are available and voice dictation,
   which pastes Android speech-recognition text into the game. The keyboard also
   has a Gboard-style symbols tab (`?123`, `=\<`, `ABC`).
-- **Performance**: Settings → Performance mode switches to software rendering,
-  disables audio/TTS/FPS counter and enables Mesa's shader cache. `wlbridge`
-  uses ARM NEON for shm pixel conversion and a 4-thread parallel blit for large
-  dirty rects; content blobs download in parallel. A CPU-mappable dmabuf path is
-  advertised as a fallback for clients that prefer it.
-- MainActivity is locked to portrait; GameActivity uses sensor landscape.
+- **Performance**: Settings → Performance mode only drops audio, TTS, the FPS
+  counter and heavy effects (soft shadows, blur, AO, HQ parallax, particles); it
+  no longer forces software rendering. The renderer is chosen separately by the
+  GPU acceleration switch, so a device with a good GPU keeps it while the effects
+  are off. `wlbridge` uses ARM NEON for shm pixel conversion and a 4-thread
+  parallel blit for large dirty rects; content blobs download in parallel.
+- **GPU composition**: Settings → GPU composition composes on the GPU with
+  EGL/GLES and imports the guest's dma-buf frames as external textures
+  (`EGL_EXT_image_dma_buf_import`), so importable frames are never copied on the
+  CPU. A plane is only treated this way when the driver confirms it is
+  importable; everything else keeps the `wl_shm`/CPU path, and the CPU blit
+  remains the fallback if the GL context cannot be created. Experimental and off
+  by default; only active when the client actually presents dma-buf.
+- MainActivity is locked to portrait (pinned again on resume); GameActivity uses
+  sensor landscape.
 
 ### GPU support
 

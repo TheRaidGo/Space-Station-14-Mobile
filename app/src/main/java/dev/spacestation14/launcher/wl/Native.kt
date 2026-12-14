@@ -49,4 +49,45 @@ object Native {
     @JvmStatic external fun windowBlit(window: Long, store: Long, x: Int, y: Int, width: Int, height: Int, opaque: Boolean)
 
     @JvmStatic external fun windowEnd(window: Long)
+
+    // ---- GPU (EGL/GLES) path, cpp/wlgl.c. 0 means "unavailable, use the CPU path". ----
+
+    /** True when a GL driver can import this linear dma-buf plane as an EGLImage. */
+    @JvmStatic external fun dmabufProbe(
+        fd: Int,
+        width: Int,
+        height: Int,
+        stride: Int,
+        offset: Int,
+        fourcc: Int,
+        modifierHi: Int,
+        modifierLo: Int,
+    ): Boolean
+
+    @JvmStatic external fun glCreate(surface: Surface, width: Int, height: Int, translucent: Boolean): Long
+
+    @JvmStatic external fun glRelease(gl: Long)
+
+    @JvmStatic external fun glBegin(gl: Long, background: Int, rect: IntArray): Boolean
+
+    @JvmStatic external fun glDrawDmabuf(
+        gl: Long,
+        fd: Int,
+        importWidth: Int,
+        importHeight: Int,
+        stride: Int,
+        offset: Int,
+        fourcc: Int,
+        modifierHi: Int,
+        modifierLo: Int,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        opaque: Boolean,
+    ): Boolean
+
+    @JvmStatic external fun glDrawStore(gl: Long, store: Long, x: Int, y: Int, width: Int, height: Int, opaque: Boolean)
+
+    @JvmStatic external fun glEnd(gl: Long)
 }

@@ -28,6 +28,17 @@ class WlWindowView(
             renderer?.background = value
         }
 
+    /**
+     * Present through EGL/GLES and import dma-buf frames zero-copy. The compositor-wide flag lets
+     * surfaces skip their CPU read of importable dma-buf buffers.
+     */
+    var gpuComposition: Boolean = false
+        set(value) {
+            field = value
+            gpuCompositionEnabled = value
+            renderer?.gpuComposition = value
+        }
+
     init {
         holder.addCallback(this)
     }
@@ -71,6 +82,7 @@ class WlWindowView(
         }
         val r = WindowRenderer(wl.server, window)
         r.background = background
+        r.gpuComposition = gpuComposition
         window.renderer = r
         renderer = r
         if (surfaceReady) attachAndConfigure()

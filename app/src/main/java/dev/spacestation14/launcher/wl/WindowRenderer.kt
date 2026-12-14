@@ -9,9 +9,10 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.roundToInt
 
-data class Layer(
+internal data class Layer(
     val surface: Surface,
     val store: PixelStore?,
+    val dmabuf: DmabufBuffer?,
     val x: Int,
     val y: Int,
     val width: Int,
@@ -59,8 +60,13 @@ class WindowRenderer(
 
     private val lock = ReentrantLock()
     private var native = 0L
+    private var gl = 0L
     private var width = 0
     private var height = 0
+
+    /** When true, present through EGL/GLES (cpp/wlgl.c) instead of the CPU blit. */
+    @Volatile
+    var gpuComposition = false
 
     @Volatile
     var background = 0xFF1A1B26.toInt()
@@ -84,7 +90,7 @@ class WindowRenderer(
     private val callback = Choreographer.FrameCallback(::frame)
 
     @Volatile
-    var scene: List<Layer> = emptyList()
+    internal var scene: List<Layer> = emptyList()
         private set
 
     fun attach(
@@ -94,7 +100,12 @@ class WindowRenderer(
     ) {
         lock.withLock {
             if (native != 0L) Native.windowRelease(native)
-            native = Native.windowCreate(surface, w, h, translucent)
+            if (gl != 0L) Native.glRelease(gl)
+            native = 0L
+            gl = 0L
+            if (gpuComposition) gl = Native.glCreate(surface, w, h, translucent)
+            // If the GL context could not be created, fall back to the CPU blit.
+            if (gl == 0L) native = Native.windowCreate(surface, w, h, translucent)
             width = w
             height = h
             buffers = BufferDamage()
@@ -107,7 +118,9 @@ class WindowRenderer(
     fun detach() =
         lock.withLock {
             if (native != 0L) Native.windowRelease(native)
+            if (gl != 0L) Native.glRelease(gl)
             native = 0L
+            gl = 0L
         }
 
     fun release() {
@@ -127,9 +140,9 @@ class WindowRenderer(
     private fun frame(nanos: Long) {
         frameRequested.set(false)
         lock.withLock {
-            if (native == 0L) return
+            if (native == 0L && gl == 0L) return
             val layers = synchronized(server) { buildScene() }
-            redrawAll = collectDirty(layers) && !draw(layers)
+            redrawAll = if (gl != 0L) !drawGpu(layers) else collectDirty(layers) && !draw(layers)
             drawn = layers
             scene = layers
         }
@@ -183,6 +196,38 @@ class WindowRenderer(
         return true
     }
 
+    /**
+     * GPU path: clear the dirty rect and draw every layer as a texture. dma-buf layers are
+     * imported zero-copy; wl_shm layers are uploaded. Full redraws are cheap on the GPU, so the
+     * whole scene is drawn each frame and scissored to the dirty rect.
+     */
+    private fun drawGpu(layers: List<Layer>): Boolean {
+        dirty[0] = 0
+        dirty[1] = 0
+        dirty[2] = width
+        dirty[3] = height
+        if (!Native.glBegin(gl, background, dirty)) return false
+        for (layer in layers) {
+            val d = layer.dmabuf
+            if (d != null && d.fd >= 0 && d.width > 0 && d.height > 0 &&
+                Native.glDrawDmabuf(
+                    gl, d.fd, d.width, d.height, d.stride, d.offset, d.drmFormat, d.modifierHi, d.modifierLo,
+                    layer.x, layer.y, layer.width, layer.height, d.format == 1
+                )
+            ) {
+                continue
+            }
+            val store = layer.store ?: continue
+            synchronized(store) {
+                if (store.ptr != 0L) {
+                    Native.glDrawStore(gl, store.ptr, layer.x, layer.y, layer.width, layer.height, store.opaque)
+                }
+            }
+        }
+        Native.glEnd(gl)
+        return true
+    }
+
     private fun buildScene(): List<Layer> {
         val g = window.xdg.effectiveGeometry
         val output = server.output.scale
@@ -214,7 +259,7 @@ class WindowRenderer(
         val store = surface.store
         val w = ((store?.width ?: surface.bufferWidth) * scale / surface.bufferScale).roundToInt()
         val h = ((store?.height ?: surface.bufferHeight) * scale / surface.bufferScale).roundToInt()
-        layers += Layer(surface, store, x.roundToInt(), y.roundToInt(), w, h, scale, inPopup)
+        layers += Layer(surface, store, surface.dmabuf, x.roundToInt(), y.roundToInt(), w, h, scale, inPopup)
         for (sub in surface.children) if (!sub.below) addTree(layers, sub.surface, x + sub.x * scale, y + sub.y * scale, scale, inPopup)
     }
 
@@ -243,7 +288,7 @@ class WindowRenderer(
     ): SurfaceHit? {
         val layers = scene
         for (l in layers.asReversed()) {
-            if (l.store == null || l.surface.destroyed || x < l.x || y < l.y || x >= l.x + l.width || y >= l.y + l.height) continue
+            if ((l.store == null && l.dmabuf == null) || l.surface.destroyed || x < l.x || y < l.y || x >= l.x + l.width || y >= l.y + l.height) continue
             val lx = (x - l.x) / l.scale
             val ly = (y - l.y) / l.scale
             if (!l.surface.takesInput(lx, ly)) continue

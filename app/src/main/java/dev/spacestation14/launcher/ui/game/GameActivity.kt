@@ -106,6 +106,7 @@ class GameActivity : ComponentActivity() {
                         container = container,
                         resolution = settings.resolution,
                         russianKeyboard = settings.russianKeyboard,
+                        gpuComposition = settings.gpuComposition,
                         keyboardSettings = keyboardSettings,
                         onKeyboardSettingsChange = {
                             scope.launch { container.settingsStore.setKeyboardSettings(it) }
@@ -201,6 +202,7 @@ private fun GameScreen(
     container: AppContainer,
     resolution: String,
     russianKeyboard: Boolean,
+    gpuComposition: Boolean,
     keyboardSettings: KeyboardSettings,
     onKeyboardSettingsChange: (KeyboardSettings) -> Unit,
     onVoice: (String) -> Unit,
@@ -217,6 +219,7 @@ private fun GameScreen(
         wl = container.wlServer,
         resolution = resolution,
         russianKeyboard = russianKeyboard,
+        gpuComposition = gpuComposition,
         keyboardSettings = keyboardSettings,
         onKeyboardSettingsChange = onKeyboardSettingsChange,
         onVoice = onVoice,
@@ -235,6 +238,7 @@ private fun WaylandGame(
     wl: WlServer,
     resolution: String,
     russianKeyboard: Boolean,
+    gpuComposition: Boolean,
     keyboardSettings: KeyboardSettings,
     onKeyboardSettingsChange: (KeyboardSettings) -> Unit,
     onVoice: (String) -> Unit,
@@ -255,6 +259,10 @@ private fun WaylandGame(
     val context = LocalContext.current
     val (internalW, internalH) = WaylandOutput.sizeOf(resolution)
     val view = remember { WlWindowView(context, wl) }
+
+    LaunchedEffect(view, gpuComposition) {
+        view.gpuComposition = gpuComposition
+    }
 
     LaunchedEffect(window) {
         if (window == null) {

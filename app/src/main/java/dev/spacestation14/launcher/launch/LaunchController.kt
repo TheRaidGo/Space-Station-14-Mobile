@@ -254,8 +254,9 @@ class LaunchController(
             setStage(4, s[Key.STAGE_GPU])
             val gpu = GpuDetector.detect()
             env.configureGpu(gpu, ::append)
-            val wantGpu = !settings.performanceMode && settings.gpuAcceleration &&
-                gpu.driver != GpuDriver.SOFTWARE
+            // Renderer choice is independent of performance mode: performance mode only drops
+            // audio/effects, so a device with a good GPU keeps it.
+            val wantGpu = settings.gpuAcceleration && gpu.driver != GpuDriver.SOFTWARE
             val gpuAccel = if (wantGpu) env.ensureGpuStack(gpu, ::append) else false
 
             setStage(5, "${s[Key.STAGE_ENGINE]} $engineVersion")

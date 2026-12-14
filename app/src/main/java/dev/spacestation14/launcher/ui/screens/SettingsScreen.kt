@@ -135,6 +135,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settingsStore.setGpuAcceleration(enabled) }
     }
 
+    fun setGpuComposition(enabled: Boolean) {
+        viewModelScope.launch { container.settingsStore.setGpuComposition(enabled) }
+    }
+
     fun setLanguage(language: String) {
         viewModelScope.launch { container.settingsStore.setLanguage(language) }
     }
@@ -285,6 +289,24 @@ fun SettingsScreen(container: AppContainer) {
                 Switch(
                     checked = state.settings.gpuAcceleration,
                     onCheckedChange = { viewModel.setGpuAcceleration(it) }
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(s[Key.SETTINGS_GPU_COMP_TITLE], fontWeight = FontWeight.Medium)
+                    Text(
+                        s[Key.SETTINGS_GPU_COMP_DESC],
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = state.settings.gpuComposition,
+                    onCheckedChange = { viewModel.setGpuComposition(it) }
                 )
             }
 

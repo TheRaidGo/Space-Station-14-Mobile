@@ -85,10 +85,14 @@ private class DmabufParams(
                     else -> -1
                 }
                 val size = if (plane != null) plane.offset + plane.stride * height else 0
-                val ptr = if (plane != null && format >= 0 && modifier == 0L && width > 0 && height > 0 &&
-                    plane.stride >= width * 4 && size > 0
-                ) Native.mmap(plane.fd, size) else 0L
-                if (ptr == 0L) {
+                val linear = plane != null && format >= 0 && modifier == 0L && width > 0 && height > 0 &&
+                    plane.stride >= width * 4
+                // With GPU composition on, ask the GL driver if it can import this plane; if it can,
+                // the frame is never read on the CPU.
+                val gpuImportable = linear && gpuCompositionEnabled &&
+                    Native.dmabufProbe(plane!!.fd, width, height, plane.stride, plane.offset, drmFormat, plane.modifierHi, plane.modifierLo)
+                val ptr = if (linear && !gpuImportable && size > 0) Native.mmap(plane!!.fd, size) else 0L
+                if (!gpuImportable && ptr == 0L) {
                     planes.forEach { Native.close(it.fd) }
                     planes.clear()
                     send(event(1)) // failed
@@ -96,11 +100,16 @@ private class DmabufParams(
                 }
                 planes.clear() // fd ownership moves to the buffer
                 val buffer = DmabufBuffer(
-                    client, newId, width, height, plane!!.stride, format, plane.offset, ptr, size
+                    client, newId, width, height, plane!!.stride, format, plane.offset, ptr, size,
+                    drmFormat, plane.modifierHi, plane.modifierLo, gpuImportable
                 )
                 buffer.keepFd(plane.fd)
                 client.register(buffer)
-                Log.i(TAG, "dmabuf ${width}x$height format=$format stride=${plane.stride} mappable")
+                Log.i(
+                    TAG,
+                    "dmabuf ${width}x$height format=$format stride=${plane.stride} " +
+                        if (gpuImportable) "gpu" else "mappable"
+                )
                 if (flags and 1 == 0) send(event(0).obj(newId)) // created
             }
         }
@@ -117,14 +126,23 @@ internal class DmabufBuffer(
     id: Int,
     override val width: Int,
     override val height: Int,
-    private val stride: Int,
+    val stride: Int,
     override val format: Int,
-    private val offset: Int,
+    val offset: Int,
     private val ptr: Long,
     private val size: Int,
+    val drmFormat: Int,
+    val modifierHi: Int,
+    val modifierLo: Int,
+    val gpuImportable: Boolean,
 ) : Resource(client, id, 1), GuestBuffer {
 
     override val iface = "wl_buffer"
+
+    /** The dmabuf fd, kept alive for the GPU (EGL) import path. */
+    @Volatile
+    var fd = -1
+        private set
 
     override fun copyTo(
         store: PixelStore,
@@ -143,15 +161,13 @@ internal class DmabufBuffer(
         closeFd()
     }
 
-    private var fdToClose = -1
-
-    fun keepFd(fd: Int) {
-        fdToClose = fd
+    fun keepFd(value: Int) {
+        fd = value
     }
 
     private fun closeFd() {
-        if (fdToClose >= 0) Native.close(fdToClose)
-        fdToClose = -1
+        if (fd >= 0) Native.close(fd)
+        fd = -1
     }
 
     override fun request(

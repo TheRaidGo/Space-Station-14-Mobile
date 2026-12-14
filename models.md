@@ -56,7 +56,8 @@ app/src/main/java/dev/spacestation14/launcher/
 │   ├── Wire.kt               # маршалинг протокола (Args/Event)
 │   ├── Client.kt             # соединение, диспетчеризация, очередь событий
 │   ├── Compositor.kt         # wl_surface/wl_shm/wl_subsurface, PixelStore
-│   ├── Dmabuf.kt             # zwp_linux_dmabuf_v1, линейные mappable plane -> GuestBuffer
+│   ├── Dmabuf.kt             # zwp_linux_dmabuf_v1, линейные plane -> GuestBuffer (CPU mmap или GPU-импорт)
+│   ├── Gpu.kt                # флаг GPU-композиции (пропуск CPU-копии импортируемых dma-buf)
 │   ├── XdgShell.kt           # xdg_wm_base/toplevel/popup, decorations
 │   ├── Seat.kt               # wl_seat/pointer/keyboard/touch/output
 │   ├── Input.kt              # фокус, клавиши, указатель, тач, text-input
@@ -80,7 +81,8 @@ app/src/main/java/dev/spacestation14/launcher/
 ```
 app/src/main/cpp/             # нативный мост Wayland -> Android
 ├── CMakeLists.txt
-└── wlbridge.c                # AF_UNIX, SCM_RIGHTS, mmap, blit (RGBA), ANativeWindow
+├── wlbridge.c                # AF_UNIX, SCM_RIGHTS, mmap, CPU-блит (RGBA), ANativeWindow
+└── wlgl.c                    # EGL/GLES: импорт dma-buf (EGL_EXT_image_dma_buf_import) и вывод
 ```
 
 Корень: `build.gradle.kts`, `app/build.gradle.kts` (minSdk 26, targetSdk 28,

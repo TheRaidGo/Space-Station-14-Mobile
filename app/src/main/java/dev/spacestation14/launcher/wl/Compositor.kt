@@ -116,6 +116,11 @@ class Surface(
     var store: PixelStore? = null
         private set
 
+    /** The attached dma-buf, when the GPU renderer may import it instead of reading it on the CPU. */
+    @Volatile
+    internal var dmabuf: DmabufBuffer? = null
+        private set
+
     var bufferScale = 1
         private set
 
@@ -184,6 +189,7 @@ class Surface(
             if (buffer == null) {
                 bufferWidth = 0
                 bufferHeight = 0
+                dmabuf = null
                 replaceStore(null)
             } else {
                 bufferWidth = buffer.width
@@ -209,6 +215,22 @@ class Surface(
         full: Boolean,
     ) {
         val opaque = buffer.format == 1
+        // Zero-copy: the GL renderer imports this dma-buf directly, so it is never read on the CPU.
+        val gpu = (buffer as? DmabufBuffer)?.takeIf { it.gpuImportable }
+        if (gpu != null) {
+            buffer.retain()
+            client.defer {
+                buffer.drop()
+                buffer.release()
+                if (!destroyed && bufferWidth == gpu.width && bufferHeight == gpu.height) {
+                    dmabuf = gpu
+                    replaceStore(null)
+                }
+                client.server.contentChanged(this)
+            }
+            return
+        }
+        dmabuf = null
         val current = store
         val fresh = current == null || current.width != buffer.width || current.height != buffer.height || current.opaque != opaque
         val target = if (fresh) PixelStore(buffer.width, buffer.height, opaque) else current!!
