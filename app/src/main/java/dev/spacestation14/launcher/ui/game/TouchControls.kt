@@ -1,0 +1,379 @@
+package dev.spacestation14.launcher.ui.game
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Touch overlay: a movable analog stick (W/A/S/D), a movable keyboard button and
+ * a translucent on-screen keyboard with English and Russian layouts. There are
+ * no action buttons; right-click is a double-tap or a two-finger hold on the
+ * play area.
+ */
+@Composable
+fun TouchControlsOverlay(
+    input: GameInputTarget,
+    modifier: Modifier = Modifier,
+    keyboardVisible: Boolean,
+    onKeyboardVisibleChange: (Boolean) -> Unit
+) {
+    val pressedMove = remember { mutableSetOf<GameKey>() }
+    var joyDelta by remember { mutableStateOf(Offset.Zero) }
+    var keyButtonDelta by remember { mutableStateOf(Offset.Zero) }
+
+    Box(modifier) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 26.dp, bottom = 34.dp)
+                .offset { IntOffset(joyDelta.x.roundToInt(), joyDelta.y.roundToInt()) }
+        ) {
+            VirtualJoystick(
+                modifier = Modifier.size(150.dp),
+                onChange = { x, y -> applyMove(input, pressedMove, x, y) }
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, drag ->
+                            change.consume()
+                            joyDelta += drag
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("✥", color = Color.White.copy(alpha = 0.8f), fontSize = 16.sp)
+            }
+        }
+
+        if (keyboardVisible) {
+            OnScreenKeyboard(
+                input = input,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            )
+        }
+
+        // Drawn last so it stays above the keyboard panel and can turn it off.
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 22.dp, bottom = 34.dp)
+                .offset { IntOffset(keyButtonDelta.x.roundToInt(), keyButtonDelta.y.roundToInt()) }
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (keyboardVisible) Color.White.copy(alpha = 0.32f)
+                        else Color.White.copy(alpha = 0.16f)
+                    )
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, drag ->
+                            change.consume()
+                            keyButtonDelta += drag
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures { onKeyboardVisibleChange(!keyboardVisible) }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("⌨", color = Color.White, fontSize = 26.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun VirtualJoystick(modifier: Modifier = Modifier, onChange: (Float, Float) -> Unit) {
+    var knob by remember { mutableStateOf(Offset.Zero) }
+    val travel = with(LocalDensity.current) { 42.dp.toPx() }
+
+    Canvas(
+        modifier = modifier.pointerInput(Unit) {
+            detectDragGestures(
+                onDragStart = { offset ->
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    knob = clampToCircle(offset - center, travel)
+                    onChange(
+                        (knob.x / travel).coerceIn(-1f, 1f),
+                        (knob.y / travel).coerceIn(-1f, 1f)
+                    )
+                },
+                onDragEnd = {
+                    knob = Offset.Zero
+                    onChange(0f, 0f)
+                },
+                onDragCancel = {
+                    knob = Offset.Zero
+                    onChange(0f, 0f)
+                },
+                onDrag = { change, _ ->
+                    change.consume()
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    knob = clampToCircle(change.position - center, travel)
+                    onChange(
+                        (knob.x / travel).coerceIn(-1f, 1f),
+                        (knob.y / travel).coerceIn(-1f, 1f)
+                    )
+                }
+            )
+        }
+    ) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val baseRadius = size.minDimension / 2f
+        val knobRadius = baseRadius / 2.6f
+
+        drawCircle(Color.White.copy(alpha = 0.10f), baseRadius, center)
+        drawCircle(
+            Color.White.copy(alpha = 0.30f),
+            baseRadius,
+            center,
+            style = Stroke(width = 2.dp.toPx())
+        )
+        drawCircle(Color.White.copy(alpha = 0.45f), knobRadius, center + knob)
+        drawCircle(
+            Color.White.copy(alpha = 0.95f),
+            knobRadius,
+            center + knob,
+            style = Stroke(width = 3.dp.toPx())
+        )
+    }
+}
+
+/** Extra letters reachable by long-pressing a key on the Russian layout. */
+private val RU_LONG_PRESS = mapOf('е' to 'ё', 'ь' to 'ъ')
+
+@Composable
+fun OnScreenKeyboard(input: GameInputTarget, modifier: Modifier = Modifier) {
+    var russian by remember { mutableStateOf(false) }
+    var shift by remember { mutableStateOf(false) }
+    val rows = if (russian) {
+        listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
+    } else {
+        listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+    }
+
+    Surface(
+        modifier = modifier,
+        color = Color(0xCC101018),
+        contentColor = Color.White,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            rows.forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    row.forEach { ch ->
+                        val variants = (if (russian) RU_LONG_PRESS[ch] else null)
+                            ?.let { listOf(if (shift) it.uppercaseChar() else it) }
+                            ?: emptyList()
+                        KbKey(
+                            label = if (shift) ch.uppercaseChar().toString() else ch.toString(),
+                            modifier = Modifier.weight(1f),
+                            variants = variants,
+                            onClick = { input.typeChar(if (shift) ch.uppercaseChar() else ch) },
+                            onVariant = { input.typeChar(it) }
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                KbKey(
+                    label = if (russian) "RU" else "EN",
+                    modifier = Modifier.weight(1.2f),
+                    onClick = { russian = !russian; shift = false }
+                )
+                KbKey(
+                    label = "⇧",
+                    modifier = Modifier.weight(1f),
+                    highlighted = shift,
+                    onClick = { shift = !shift }
+                )
+                KbKey(
+                    label = "пробел",
+                    modifier = Modifier.weight(4f),
+                    onClick = { input.typeChar(' ') }
+                )
+                KbKey(
+                    label = "⌫",
+                    modifier = Modifier.weight(1.2f),
+                    onClick = { tap(input, GameKeys.Backspace) }
+                )
+                KbKey(
+                    label = "⏎",
+                    modifier = Modifier.weight(1.2f),
+                    onClick = { tap(input, GameKeys.Enter) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KbKey(
+    label: String,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    variants: List<Char> = emptyList(),
+    onClick: () -> Unit,
+    onVariant: (Char) -> Unit = {}
+) {
+    var pressed by remember { mutableStateOf(false) }
+    var showVariants by remember { mutableStateOf(false) }
+    val currentClick = androidx.compose.runtime.rememberUpdatedState(onClick)
+    val currentVariant = androidx.compose.runtime.rememberUpdatedState(onVariant)
+    val currentVariants = androidx.compose.runtime.rememberUpdatedState(variants)
+    val popupOffset = with(LocalDensity.current) { 54.dp.roundToPx() }
+    val alpha = when {
+        pressed -> 0.5f
+        highlighted -> 0.38f
+        else -> 0.14f
+    }
+    Box(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.White.copy(alpha = alpha))
+                .pointerInput(Unit) {
+                    val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                    awaitEachGesture {
+                        awaitFirstDown()
+                        pressed = true
+                        val up = withTimeoutOrNull(longPressTimeout) {
+                            waitForUpOrCancellation()
+                        }
+                        if (up == null) {
+                            if (currentVariants.value.isNotEmpty()) {
+                                showVariants = true
+                            } else {
+                                currentClick.value()
+                            }
+                            waitForUpOrCancellation()
+                        } else if (!up.pressed) {
+                            currentClick.value()
+                        }
+                        pressed = false
+                    }
+                }
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(label, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+        }
+
+        if (showVariants) {
+            Popup(
+                alignment = Alignment.TopCenter,
+                offset = IntOffset(0, -popupOffset),
+                onDismissRequest = { showVariants = false },
+                properties = PopupProperties(focusable = false)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    currentVariants.value.forEach { v ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.92f))
+                                .pointerInput(v) {
+                                    detectTapGestures {
+                                        currentVariant.value(v)
+                                        showVariants = false
+                                    }
+                                }
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(v.toString(), color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun tap(input: GameInputTarget, key: GameKey) {
+    input.key(key, true)
+    input.key(key, false)
+}
+
+private fun applyMove(
+    input: GameInputTarget,
+    pressed: MutableSet<GameKey>,
+    x: Float,
+    y: Float
+) {
+    val deadzone = 0.24f
+    val target = mutableSetOf<GameKey>()
+    if (y < -deadzone) target.add(GameKeys.W)
+    if (y > deadzone) target.add(GameKeys.S)
+    if (x < -deadzone) target.add(GameKeys.A)
+    if (x > deadzone) target.add(GameKeys.D)
+
+    for (key in target) if (key !in pressed) input.key(key, true)
+    for (key in pressed) if (key !in target) input.key(key, false)
+
+    pressed.clear()
+    pressed.addAll(target)
+}
+
+private fun clampToCircle(offset: Offset, maxLength: Float): Offset {
+    val distance = sqrt(offset.x * offset.x + offset.y * offset.y)
+    if (distance <= maxLength || distance == 0f) return offset
+    val scale = maxLength / distance
+    return Offset(offset.x * scale, offset.y * scale)
+}

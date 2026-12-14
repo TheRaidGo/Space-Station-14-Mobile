@@ -1,0 +1,269 @@
+package dev.spacestation14.launcher.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.spacestation14.launcher.data.model.NewsItem
+import dev.spacestation14.launcher.data.local.AppSettings
+import dev.spacestation14.launcher.data.model.displayName
+import dev.spacestation14.launcher.di.AppContainer
+import dev.spacestation14.launcher.ui.components.SectionTitle
+import dev.spacestation14.launcher.ui.components.Ss14MiniButton
+import dev.spacestation14.launcher.ui.factoryOf
+import dev.spacestation14.launcher.ui.openUrl
+import dev.spacestation14.launcher.ui.theme.Ss14Colors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class HomeUiState(
+    val news: List<NewsItem> = emptyList(),
+    val linuxReady: Boolean = false,
+    val loading: Boolean = true
+)
+
+class HomeViewModel(private val container: AppContainer) : ViewModel() {
+    private val _state = MutableStateFlow(HomeUiState())
+    val state = _state.asStateFlow()
+
+    init {
+        refresh()
+    }
+
+    fun refresh() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val hubUrl = container.settingsStore.current().hubUrl
+            container.serverRepository.refresh(hubUrl)
+            val news = runCatching { container.newsApi.fetch() }.getOrDefault(emptyList()).take(4)
+            val ready = container.linuxEnvironment.isReady()
+            _state.update { it.copy(news = news, linuxReady = ready, loading = false) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    container: AppContainer,
+    onPlay: () -> Unit,
+    onOpenNews: () -> Unit,
+    onOpenLinux: () -> Unit,
+    onOpenAccount: () -> Unit,
+    onOpenServer: (String) -> Unit
+) {
+    val viewModel: HomeViewModel = viewModel(factory = factoryOf { HomeViewModel(container) })
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val servers by container.serverRepository.servers.collectAsStateWithLifecycle()
+    val settings by container.settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val favoriteServers = remember(servers, settings.favoriteServers) {
+        servers.filter { settings.favoriteServers.contains(it.address) }
+    }
+    val context = LocalContext.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                            MaterialTheme.colorScheme.surface
+                        )
+                    )
+                )
+                .padding(22.dp)
+        ) {
+            Column {
+                Text(
+                    "SPACE STATION 14",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Ss14Colors.Foreground
+                )
+                Text(
+                    "Многопользовательская симуляция жизни на космической станции",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = onPlay, modifier = Modifier.height(46.dp)) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.size(6.dp))
+                        Text("ИГРАТЬ", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(onClick = onOpenNews, modifier = Modifier.height(46.dp)) {
+                        Text("Новости")
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatCard("Серверов", servers.size.toString(), Modifier.weight(1f), onPlay)
+            StatCard("Новостей", state.news.size.toString(), Modifier.weight(1f), onOpenNews)
+            StatCard("Linux", if (state.linuxReady) "готов" else "нет", Modifier.weight(1f), onOpenLinux)
+        }
+
+        Spacer(Modifier.height(6.dp))
+        if (favoriteServers.isNotEmpty()) {
+            SectionTitle("Избранное")
+            favoriteServers.forEach { entry ->
+                Card(
+                    onClick = { onOpenServer(entry.address) },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                entry.statusData.displayName(),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                entry.address,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            "${entry.statusData.players}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Ss14Colors.NanoGold
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Ss14MiniButton(
+                            text = "Войти",
+                            onClick = {
+                                container.launchController.start(entry.address, entry.statusData.displayName())
+                            },
+                            modifier = Modifier.width(80.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+
+        SectionTitle("Последние новости")
+        if (state.news.isEmpty()) {
+            Text(
+                if (state.loading) "Загрузка…" else "Нет новостей",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            state.news.forEach { item ->
+                Card(
+                    onClick = { openUrl(context, item.link) },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text(
+                            item.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        item.published?.let {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        OutlinedButton(onClick = onOpenAccount, modifier = Modifier.fillMaxWidth()) {
+            Text("Аккаунт Space Station 14")
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StatCard(name: String, value: String, modifier: Modifier, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        modifier = modifier,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(
+                value,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = Ss14Colors.NanoGold
+            )
+            Text(
+                name,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

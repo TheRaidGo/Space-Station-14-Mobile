@@ -1,0 +1,171 @@
+package dev.spacestation14.launcher.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import dev.spacestation14.launcher.launch.LaunchController
+import dev.spacestation14.launcher.launch.StageState
+import dev.spacestation14.launcher.ui.theme.Ss14Colors
+
+@Composable
+fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState) {
+    if (!state.active) return
+    val canClose = state.finished || state.error != null
+    val clipboard = LocalClipboardManager.current
+
+    Dialog(
+        onDismissRequest = { if (canClose) controller.dismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = canClose,
+            dismissOnClickOutside = canClose,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .fillMaxHeight(0.78f)
+                .clip(RoundedCornerShape(14.dp)),
+            color = Ss14Colors.Popup,
+            contentColor = Ss14Colors.Foreground
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Text(
+                    if (state.title.isBlank()) "Запуск…" else state.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Ss14Colors.NanoGold
+                )
+                Spacer(Modifier.height(10.dp))
+
+                state.error?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                state.stages.forEach { stage ->
+                    StageRow(stage)
+                }
+
+                Spacer(Modifier.height(10.dp))
+                if (state.fraction != null) {
+                    LinearProgressIndicator(
+                        progress = { state.fraction ?: 0f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                if (!state.finished && state.error == null) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { controller.cancel() }) {
+                            Text("Отменить", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = Ss14Colors.Separator)
+                Spacer(Modifier.height(8.dp))
+
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(Ss14Colors.ListBackground)
+                        .padding(8.dp)
+                ) {
+                    val scroll = rememberScrollState()
+                    SelectionContainer {
+                        Text(
+                            text = state.log.joinToString("\n"),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.fillMaxWidth().verticalScroll(scroll)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(controller.logText()))
+                    }) {
+                        Text("Копировать лог")
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = { if (canClose) controller.dismiss() }, enabled = canClose) {
+                        Text(if (canClose) "Закрыть" else "Запуск…")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StageRow(stage: LaunchController.Stage) {
+    val (mark, color) = when (stage.state) {
+        StageState.PENDING -> "○" to Ss14Colors.SubText
+        StageState.ACTIVE -> "▶" to Ss14Colors.NanoGold
+        StageState.DONE -> "✓" to Color0x4CAF50
+        StageState.ERROR -> "✕" to MaterialTheme.colorScheme.error
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(mark, color = color, fontFamily = FontFamily.Monospace)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            stage.name,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (stage.state == StageState.PENDING) Ss14Colors.SubText else Ss14Colors.Foreground,
+            fontWeight = if (stage.state == StageState.ACTIVE) FontWeight.Bold else FontWeight.Normal
+        )
+    }
+}
+
+private val Color0x4CAF50 = androidx.compose.ui.graphics.Color(0xFF4CAF50)
