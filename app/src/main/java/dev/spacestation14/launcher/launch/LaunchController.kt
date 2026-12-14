@@ -333,7 +333,9 @@ class LaunchController(
                         username = username,
                         gpuAccel = gpuAccel,
                         gpuDriver = gpu.driver,
-                        audio = true
+                        // Must match whether PulseAudio was actually started: pointing OpenAL at a
+                        // missing Pulse server made the client abort while loading audio.
+                        audio = audio
                     )
                     append(s[Key.LOG_GAME_EXITED].format(code))
                     _state.update { it.copy(exitCode = code) }
