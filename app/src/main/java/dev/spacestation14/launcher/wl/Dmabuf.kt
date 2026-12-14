@@ -148,7 +148,7 @@ internal class DmabufBuffer(
         store: PixelStore,
         flat: IntArray,
         count: Int,
-    ): Boolean = ptr != 0L && Native.storeCopy(ptr, offset, stride, format, store.ptr, flat, count) == 0
+    ): Boolean = ptr != 0L && Native.storeCopy(ptr, offset, stride, format, width, height, store.ptr, flat, count) == 0
 
     override fun release() {
         if (client.alive) send(event(0))

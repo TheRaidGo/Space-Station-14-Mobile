@@ -8,6 +8,7 @@ enum class Key {
     // Common
     APP_NAME, LOGIN, ACCOUNT, CONFIRM_TITLE, CONFIRM_MESSAGE, YES, CANCEL, CLOSE,
     COPY_LOG, STARTING, LOADING, RETRY, REFRESH, SAVE, CLEAR, RESET_DEFAULT, MORE,
+    CRASH_HINT,
 
     // Tabs
     TAB_HOME, TAB_SERVERS, TAB_NEWS, TAB_LINUX, TAB_SETTINGS, TAB_LOGS,
@@ -89,6 +90,7 @@ private val EN: Map<Key, String> = mapOf(
     Key.CANCEL to "Cancel",
     Key.CLOSE to "Close",
     Key.COPY_LOG to "Copy log",
+    Key.CRASH_HINT to "The full log is in Settings → Log archive. Tap Copy log to share it.",
     Key.TAB_LOGS to "Log archive",
     Key.LOGS_REFRESH to "Refresh",
     Key.LOGS_CLEAR to "Clear",
@@ -283,6 +285,7 @@ private val RU: Map<Key, String> = mapOf(
     Key.CANCEL to "Отмена",
     Key.CLOSE to "Закрыть",
     Key.COPY_LOG to "Копировать лог",
+    Key.CRASH_HINT to "Полный лог: Опции → Архив логов. Нажми «Копировать лог», чтобы прислать его.",
     Key.TAB_LOGS to "Архив логов",
     Key.LOGS_REFRESH to "Обновить",
     Key.LOGS_CLEAR to "Очистить",

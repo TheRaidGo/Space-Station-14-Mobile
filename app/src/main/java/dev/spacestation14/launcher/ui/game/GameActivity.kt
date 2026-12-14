@@ -17,12 +17,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,9 +43,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -113,7 +122,7 @@ class GameActivity : ComponentActivity() {
                         },
                         onVoice = { language -> startVoice(language) },
                         registerVoiceConsumer = { voiceConsumer = it },
-                        onExit = { finish() }
+                        onExit = { container.launchController.exitGame() }
                     )
                 }
             }
@@ -227,7 +236,9 @@ private fun GameScreen(
         keyboardVisible = keyboardVisible,
         onKeyboardVisibleChange = { keyboardVisible = it },
         onExit = onExit,
-        logLines = launchState.log
+        logLines = launchState.log,
+        crashed = launchState.crashed,
+        exitCode = launchState.exitCode
     )
 }
 
@@ -246,7 +257,9 @@ private fun WaylandGame(
     keyboardVisible: Boolean,
     onKeyboardVisibleChange: (Boolean) -> Unit,
     onExit: () -> Unit,
-    logLines: List<String>
+    logLines: List<String>,
+    crashed: Boolean,
+    exitCode: Int?
 ) {
     val s = LocalStrings.current
     var window by remember { mutableStateOf(wl.window) }
@@ -257,6 +270,7 @@ private fun WaylandGame(
         onDispose { registerVoiceConsumer(null) }
     }
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val (internalW, internalH) = WaylandOutput.sizeOf(resolution)
     val view = remember { WlWindowView(context, wl) }
 
@@ -389,6 +403,66 @@ private fun WaylandGame(
                     )
                     Spacer(Modifier.height(14.dp))
                     TextButton(onClick = onExit) { Text(s[Key.GAME_CLOSE]) }
+                }
+            }
+        }
+
+        if (crashed) {
+            // The client process died while its window was open. Show why and let the user copy the
+            // log, instead of silently dropping them back into the launcher with no explanation.
+            Box(
+                Modifier.fillMaxSize().background(Color(0xF0101010)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        s[Key.TITLE_CLIENT_EXITED],
+                        color = Color(0xFFFF7A7A),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        exitCode?.let { s[Key.ERR_CLIENT_EXITED].format(it) } ?: "",
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        s[Key.CRASH_HINT],
+                        color = Color(0xFF9E9E9E),
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF191919))
+                            .padding(8.dp)
+                    ) {
+                        val scroll = rememberScrollState()
+                        SelectionContainer {
+                            Text(
+                                text = logLines.takeLast(60).joinToString("\n"),
+                                color = Color(0xFFB0B0B0),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                modifier = Modifier.fillMaxWidth().verticalScroll(scroll)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row {
+                        TextButton(onClick = {
+                            clipboard.setText(AnnotatedString(logLines.joinToString("\n")))
+                        }) { Text(s[Key.COPY_LOG]) }
+                        TextButton(onClick = onExit) { Text(s[Key.CLOSE]) }
+                    }
                 }
             }
         }

@@ -455,7 +455,7 @@ class ShmBuffer(
         synchronized(pool) {
             // A buggy client can resize a pool smaller than a buffer.
             if (pool.ptr == 0L || offset + stride.toLong() * height > pool.size) return false
-            Native.storeCopy(pool.ptr, offset, stride, format, store.ptr, flat, count) == 0
+            Native.storeCopy(pool.ptr, offset, stride, format, width, height, store.ptr, flat, count) == 0
         }
 
     override fun release() {

@@ -51,7 +51,9 @@ class LaunchController(
         val log: List<String> = emptyList(),
         val finished: Boolean = false,
         val exitCode: Int? = null,
-        val error: String? = null
+        val error: String? = null,
+        /** True when the client process died while its window was still open. */
+        val crashed: Boolean = false
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -134,6 +136,7 @@ class LaunchController(
                 finished = true,
                 title = I18n.current[Key.TITLE_CANCELLED],
                 error = null,
+                crashed = false,
                 stages = it.stages.map { s -> if (s.state == StageState.ACTIVE) s.copy(state = StageState.DONE) else s }
             )
         }
@@ -152,6 +155,24 @@ class LaunchController(
 
     fun dismiss() {
         _state.update { it.copy(active = false) }
+    }
+
+    /**
+     * User acknowledged a client crash from the game window: close it, return to the launcher and
+     * clear the crash state. The full log stays in the archive.
+     */
+    fun exitGame() {
+        runCatching { dev.spacestation14.launcher.ui.game.GameActivity.closeActive() }
+        bringLauncherToFront()
+        _state.update {
+            it.copy(
+                active = false,
+                finished = false,
+                crashed = false,
+                error = null,
+                exitCode = null
+            )
+        }
     }
 
     /**
@@ -219,6 +240,9 @@ class LaunchController(
         I18n.setLanguage(settings.language)
         val s = I18n.current
         _state.value = UiState(active = true, stages = defaultStages(s))
+        // Set when the client dies on its own while its window is up, so the finally block keeps
+        // that window (showing the reason) instead of jumping back to the launcher.
+        var crashedExit = false
         try {
             setStage(0, s[Key.STAGE_SERVER_INFO])
             checkCancelled()
@@ -366,13 +390,18 @@ class LaunchController(
                     )
                     append(s[Key.LOG_GAME_EXITED].format(code))
                     _state.update { it.copy(exitCode = code) }
-                    if (code != 0) {
-                        // Keep the launcher usable and say why the window went black instead of
-                        // leaving a dead game surface behind.
+                    val cancelled = linuxEnvironment.cancelRequested
+                    val switching = pendingAddress != null
+                    if (code != 0 && !cancelled && !switching) {
+                        // The client died with its window still open. Do not silently dump the user
+                        // back into the launcher: keep that window up so GameActivity can show the
+                        // real reason and a copyable tail of the log.
+                        crashedExit = true
                         _state.update {
                             it.copy(
                                 active = true,
                                 finished = true,
+                                crashed = true,
                                 title = s[Key.TITLE_CLIENT_EXITED],
                                 error = s[Key.ERR_CLIENT_EXITED].format(code)
                             )
@@ -385,8 +414,10 @@ class LaunchController(
                     runningAddress = null
                     audioBridge?.stop()
                     audioBridge = null
-                    runCatching { dev.spacestation14.launcher.ui.game.GameActivity.closeActive() }
-                    bringLauncherToFront()
+                    if (!crashedExit) {
+                        runCatching { dev.spacestation14.launcher.ui.game.GameActivity.closeActive() }
+                        bringLauncherToFront()
+                    }
                     val nextAddress = pendingAddress
                     if (nextAddress != null) {
                         val nextTitle = pendingTitle

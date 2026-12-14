@@ -140,19 +140,39 @@ JNIEXPORT void JNICALL FN(munmap)(JNIEnv *env, jclass cls, jlong ptr, jint size)
     if (ptr) munmap((void *) (intptr_t) ptr, (size_t) size);
 }
 
-// A client may shrink its pool file under us: reads catch SIGBUS.
-static __thread sigjmp_buf *bus_jmp;
-static struct sigaction old_bus;
+// The client owns the memory we read (shm pools, dma-bufs) and can shrink or drop it under us:
+// such reads raise SIGBUS or SIGSEGV. Both are caught while copying and turned into a skipped
+// frame, so a bad client buffer can never kill the whole app.
+static __thread sigjmp_buf *fault_jmp;
+static __thread volatile int fault_signo;
+static struct sigaction old_fault[NSIG];
+static int fault_guard_installed;
 
-static void on_sigbus(int sig, siginfo_t *info, void *ctx) {
-    if (bus_jmp) siglongjmp(*bus_jmp, 1);
-    sigaction(SIGBUS, &old_bus, NULL);
-    raise(SIGBUS);
+static void on_fault(int sig, siginfo_t *info, void *ctx) {
+    if (fault_jmp) {
+        fault_signo = sig;
+        siglongjmp(*fault_jmp, 1);
+    }
+    // Not inside a guarded copy: restore the previous handler and let the crash report normally.
+    sigaction(sig, &old_fault[sig], NULL);
+    raise(sig);
+}
+
+static void install_fault_guard(void) {
+    if (fault_guard_installed) return;
+    fault_guard_installed = 1;
+    const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE};
+    for (unsigned i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+        struct sigaction sa = {0};
+        sa.sa_sigaction = on_fault;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&sa.sa_mask);
+        sigaction(sigs[i], &sa, &old_fault[sigs[i]]);
+    }
 }
 
 JNIEXPORT void JNICALL FN(installSigbusGuard)(JNIEnv *env, jclass cls) {
-    struct sigaction sa = {.sa_sigaction = on_sigbus, .sa_flags = SA_SIGINFO | SA_ONSTACK};
-    sigaction(SIGBUS, &sa, &old_bus);
+    install_fault_guard();
 }
 
 // RGBA with premultiplied alpha. Callers serialize access per store.
@@ -210,21 +230,26 @@ static inline uint32_t swizzle_row(uint32_t *restrict d, const uint32_t *restric
 }
 
 // Copies the given rects (x, y, w, h in buffer pixels) of a shm buffer into
-// the store, which has the buffer's size. Returns 0, or -1 on SIGBUS.
+// the store, which has the buffer's size. Returns 0, or -1 if the read faulted.
 JNIEXPORT jint JNICALL FN(storeCopy)(JNIEnv *env, jclass cls, jlong shm, jint offset, jint stride, jint format,
-                                     jlong store, jintArray jrects, jint count) {
+                                     jint bufW, jint bufH, jlong store, jintArray jrects, jint count) {
     Store *st = (Store *) (intptr_t) store;
     jint *rects = (*env)->GetIntArrayElements(env, jrects, NULL);
     const uint8_t *src = (const uint8_t *) (intptr_t) shm + offset;
     uint32_t alpha = format == 1 ? 0xff000000u : 0;
+    // Never read past the source buffer: a client can send a rect wider or taller than the
+    // buffer it accompanies (a mismatch used to fault inside the copy loop).
+    const int srcW = min_i(st->width, bufW);
+    const int srcH = min_i(st->height, bufH);
     sigjmp_buf jmp;
     int result = 0;
     if (sigsetjmp(jmp, 1) == 0) {
-        bus_jmp = &jmp;
+        fault_jmp = &jmp;
         for (int i = 0; i < count; i++) {
             int x0 = max_i(rects[i * 4], 0), y0 = max_i(rects[i * 4 + 1], 0);
-            int x1 = min_i(rects[i * 4] + rects[i * 4 + 2], st->width);
-            int y1 = min_i(rects[i * 4 + 1] + rects[i * 4 + 3], st->height);
+            int x1 = min_i(rects[i * 4] + rects[i * 4 + 2], srcW);
+            int y1 = min_i(rects[i * 4 + 1] + rects[i * 4 + 3], srcH);
+            if (x1 <= x0 || y1 <= y0) continue;
             uint32_t all = 0xff000000u;
             for (int y = y0; y < y1; y++) {
                 const uint32_t *s = (const uint32_t *) (src + (size_t) y * stride) + x0;
@@ -237,10 +262,10 @@ JNIEXPORT jint JNICALL FN(storeCopy)(JNIEnv *env, jclass cls, jlong shm, jint of
             }
         }
     } else {
-        __android_log_print(ANDROID_LOG_WARN, TAG, "SIGBUS reading client buffer");
+        __android_log_print(ANDROID_LOG_WARN, TAG, "fault (signal %d) reading client buffer", fault_signo);
         result = -1;
     }
-    bus_jmp = NULL;
+    fault_jmp = NULL;
     (*env)->ReleaseIntArrayElements(env, jrects, rects, JNI_ABORT);
     return result;
 }

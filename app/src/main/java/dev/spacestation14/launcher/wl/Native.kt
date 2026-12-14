@@ -34,7 +34,7 @@ object Native {
 
     @JvmStatic external fun storeFree(ptr: Long)
 
-    @JvmStatic external fun storeCopy(shm: Long, offset: Int, stride: Int, format: Int, store: Long, rects: IntArray, count: Int): Int
+    @JvmStatic external fun storeCopy(shm: Long, offset: Int, stride: Int, format: Int, bufWidth: Int, bufHeight: Int, store: Long, rects: IntArray, count: Int): Int
 
     @JvmStatic external fun windowCreate(surface: Surface, width: Int, height: Int, translucent: Boolean): Long
 

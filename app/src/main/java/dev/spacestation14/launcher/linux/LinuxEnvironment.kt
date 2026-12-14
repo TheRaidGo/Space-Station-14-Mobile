@@ -156,12 +156,26 @@ class LinuxEnvironment(
             if (update != 0) onLine("Warning: apt-get update exited with code $update")
 
             onLine("Installing packages (graphics/audio/wayland)…")
-            val install = exec(
+            var install = exec(
                 listOf(
                     "/usr/bin/apt-get", "install", "-y", "--no-install-recommends"
                 ) + APT_PACKAGES,
                 onLine
             )
+            if (install != 0) {
+                // A half-finished dpkg run (interrupted install) makes every later apt call fail
+                // with code 100. Repair the package database and retry once before giving up, so a
+                // broken rootfs does not leave the client with missing libraries.
+                onLine("apt-get install failed (code $install) — repairing package database…")
+                exec(listOf("/usr/bin/dpkg", "--configure", "-a"), onLine)
+                exec(listOf("/usr/bin/apt-get", "install", "-f", "-y"), onLine)
+                install = exec(
+                    listOf(
+                        "/usr/bin/apt-get", "install", "-y", "--no-install-recommends"
+                    ) + APT_PACKAGES,
+                    onLine
+                )
+            }
             if (install != 0) throw IOException("apt-get install exited with code $install")
             packagesMarker.writeText(distro.name)
             onLine("Packages installed.")
