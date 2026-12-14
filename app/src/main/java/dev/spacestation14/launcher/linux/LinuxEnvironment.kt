@@ -3,6 +3,8 @@ package dev.spacestation14.launcher.linux
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -21,6 +23,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Paths
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 
@@ -51,7 +55,7 @@ class LinuxEnvironment(
         get() = File(context.applicationInfo.nativeLibraryDir, "libproot-loader.so").absolutePath
 
     @Volatile private var gameProcess: Process? = null
-    @Volatile private var activeContentCall: okhttp3.Call? = null
+    private val activeCalls = Collections.synchronizedList(mutableListOf<okhttp3.Call>())
     @Volatile var cancelRequested: Boolean = false
         private set
 
@@ -70,7 +74,8 @@ class LinuxEnvironment(
 
     fun requestCancel() {
         cancelRequested = true
-        runCatching { activeContentCall?.cancel() }
+        activeCalls.forEach { runCatching { it.cancel() } }
+        activeCalls.clear()
     }
 
     fun clearContent() {
@@ -488,6 +493,7 @@ class LinuxEnvironment(
         extra["XDG_SESSION_TYPE"] = "wayland"
         extra["WAYLAND_DISPLAY"] = "wayland-0"
         extra["SDL_VIDEODRIVER"] = "wayland"
+        extra["MESA_SHADER_CACHE_PATH"] = "/tmp/mesa-shader-cache"
         if (gpuAccel) {
             val icd = when (gpuDriver) {
                 GpuDriver.TURNIP_ZINK -> TURNIP_ICD_JSON
@@ -508,6 +514,8 @@ class LinuxEnvironment(
             extra["GALLIUM_DRIVER"] = "llvmpipe"
             extra["MESA_GL_VERSION_OVERRIDE"] = "4.5"
             extra["MESA_GLSL_VERSION_OVERRIDE"] = "450"
+            extra["LP_NUM_THREADS"] = "4"
+            extra["GALLIUM_THREAD"] = "1"
         }
         authToken?.takeIf { it.isNotBlank() }?.let { extra["ROBUST_AUTH_TOKEN"] = it }
         authPubKey?.takeIf { it.isNotBlank() }?.let { extra["ROBUST_AUTH_PUBKEY"] = it }
@@ -733,55 +741,68 @@ class LinuxEnvironment(
         onProgress: (Long, Long) -> Unit,
         onLine: (String) -> Unit
     ) = withContext(Dispatchers.IO) {
-        val bodyBytes = ByteArray(todoIndices.size * 4)
-        val bb = ByteBuffer.wrap(bodyBytes).order(ByteOrder.LITTLE_ENDIAN)
-        todoIndices.forEach { bb.putInt(it) }
-        val media = "application/octet-stream".toMediaType()
-        val request = Request.Builder()
-            .url(manifestDownloadUrl)
-            .header("X-Robust-Download-Protocol", "1")
-            .header("Accept-Encoding", "identity")
-            .post(bodyBytes.toRequestBody(media))
-            .build()
-
-        var totalBytes = 0L
-        val call = contentHttp.newCall(request)
-        activeContentCall = call
+        val totalBytes = AtomicLong(0)
+        val lastReport = AtomicLong(0)
+        val batches = mutableListOf<Pair<List<String>, List<Int>>>()
+        val chunk = 512
+        var start = 0
+        while (start < todoHashes.size) {
+            val end = minOf(start + chunk, todoHashes.size)
+            batches += todoHashes.subList(start, end) to todoIndices.subList(start, end)
+            start = end
+        }
+        activeCalls.clear()
+        onLine("Downloading ${todoHashes.size} blobs in ${batches.size} parallel batches…")
         try {
-            call.execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading content")
-                if (resp.header("Content-Encoding")?.contains("zstd") == true)
-                    throw IOException("Unexpected streaming zstd response")
-                val data = DataInputStream(BufferedInputStream(resp.body?.byteStream()!!, 1 shl 20))
-                val flags = data.readIntLe()
-                val preCompressed = (flags and 1) != 0
-                onLine("Content protocol: flags=$flags preCompressed=$preCompressed")
-
-                for (k in todoHashes.indices) {
+            batches.map { (hashes, indices) ->
+                async(Dispatchers.IO) {
+                    val bodyBytes = ByteArray(indices.size * 4)
+                    val bb = ByteBuffer.wrap(bodyBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    indices.forEach { bb.putInt(it) }
+                    val request = Request.Builder()
+                        .url(manifestDownloadUrl)
+                        .header("X-Robust-Download-Protocol", "1")
+                        .header("Accept-Encoding", "identity")
+                        .post(bodyBytes.toRequestBody("application/octet-stream".toMediaType()))
+                        .build()
+                    val call = contentHttp.newCall(request)
+                    activeCalls += call
                     if (cancelRequested) throw IOException("Cancelled by user")
-                    val hash = todoHashes[k]
-                    val length = data.readIntLe().toLong()
-                    val compLen = if (preCompressed) data.readIntLe().toLong() else 0L
-                    val storeRaw = !preCompressed || compLen == 0L
-                    val target = if (storeRaw) File(blobDir, hash) else File(blobDir, "$hash.zst")
-                    val part = File(blobDir, target.name + ".part")
-                    FileOutputStream(part).use { out ->
-                        copyN(data, out, if (storeRaw) length else compLen)
-                    }
-                    target.delete()
-                    part.renameTo(target)
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading content")
+                        if (resp.header("Content-Encoding")?.contains("zstd") == true)
+                            throw IOException("Unexpected streaming zstd response")
+                        val data = DataInputStream(BufferedInputStream(resp.body?.byteStream()!!, 1 shl 20))
+                        val flags = data.readIntLe()
+                        val preCompressed = (flags and 1) != 0
+                        var seen = 0
+                        for (hash in hashes) {
+                            if (cancelRequested) throw IOException("Cancelled by user")
+                            val length = data.readIntLe().toLong()
+                            val compLen = if (preCompressed) data.readIntLe().toLong() else 0L
+                            val storeRaw = !preCompressed || compLen == 0L
+                            val target = if (storeRaw) File(blobDir, hash) else File(blobDir, "$hash.zst")
+                            val part = File(blobDir, target.name + ".part")
+                            FileOutputStream(part).use { out -> copyN(data, out, if (storeRaw) length else compLen) }
+                            target.delete()
+                            part.renameTo(target)
 
-                    totalBytes += length
-                    if (k % 128 == 0 || k == todoHashes.size - 1) {
-                        onProgress(totalBytes, 0L)
-                        if (k % 512 == 0) onLine("Downloaded: ${k + 1}/${todoHashes.size}, ${totalBytes / (1024 * 1024)} MB")
+                            val downloaded = totalBytes.addAndGet(length)
+                            val previous = lastReport.get()
+                            if (downloaded - previous >= 8L * 1024 * 1024 &&
+                                lastReport.compareAndSet(previous, downloaded)
+                            ) onProgress(downloaded, 0L)
+                            if (++seen % 512 == 0)
+                                onLine("Downloaded ~${downloaded / (1024 * 1024)} MB of ${todoHashes.size} blobs")
+                        }
                     }
                 }
-            }
+            }.awaitAll()
         } finally {
-            if (activeContentCall === call) activeContentCall = null
+            activeCalls.clear()
         }
-        onLine("Download complete: ~${totalBytes / (1024 * 1024)} MB.")
+        onProgress(totalBytes.get(), 0L)
+        onLine("Download complete: ~${totalBytes.get() / (1024 * 1024)} MB.")
     }
 
     private suspend fun decompressBlobs(blobDir: File, onLine: (String) -> Unit) = withContext(Dispatchers.IO) {

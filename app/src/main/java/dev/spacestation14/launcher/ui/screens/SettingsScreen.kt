@@ -98,6 +98,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settingsStore.setRussianKeyboard(enabled) }
     }
 
+    fun setPerformanceMode(enabled: Boolean) {
+        viewModelScope.launch { container.settingsStore.setPerformanceMode(enabled) }
+    }
+
     fun clearAll() {
         viewModelScope.launch {
             container.linuxEnvironment.clearContent()
@@ -338,6 +342,24 @@ fun SettingsScreen(container: AppContainer) {
                 Switch(
                     checked = state.settings.russianKeyboard,
                     onCheckedChange = { viewModel.setRussianKeyboard(it) }
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(s[Key.SETTINGS_PERF_TITLE], fontWeight = FontWeight.Medium)
+                    Text(
+                        s[Key.SETTINGS_PERF_DESC],
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = state.settings.performanceMode,
+                    onCheckedChange = { viewModel.setPerformanceMode(it) }
                 )
             }
 

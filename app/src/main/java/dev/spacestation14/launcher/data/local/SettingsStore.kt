@@ -25,7 +25,8 @@ data class AppSettings(
     val resolution: String = "960x540",
     val gpuAcceleration: Boolean = true,
     val language: String = "system",
-    val russianKeyboard: Boolean = true
+    val russianKeyboard: Boolean = true,
+    val performanceMode: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -41,6 +42,7 @@ class SettingsStore(private val context: Context) {
         val GPU_ACCELERATION = booleanPreferencesKey("gpu_acceleration")
         val LANGUAGE = stringPreferencesKey("language")
         val RUSSIAN_KEYBOARD = booleanPreferencesKey("russian_keyboard")
+        val PERFORMANCE_MODE = booleanPreferencesKey("performance_mode")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data
@@ -56,7 +58,8 @@ class SettingsStore(private val context: Context) {
                 resolution = prefs[Keys.RESOLUTION] ?: "960x540",
                 gpuAcceleration = prefs[Keys.GPU_ACCELERATION] ?: true,
                 language = prefs[Keys.LANGUAGE] ?: "system",
-                russianKeyboard = prefs[Keys.RUSSIAN_KEYBOARD] ?: true
+                russianKeyboard = prefs[Keys.RUSSIAN_KEYBOARD] ?: true,
+                performanceMode = prefs[Keys.PERFORMANCE_MODE] ?: false
             )
         }
 
@@ -107,5 +110,9 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setRussianKeyboard(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.RUSSIAN_KEYBOARD] = enabled }
+    }
+
+    suspend fun setPerformanceMode(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.PERFORMANCE_MODE] = enabled }
     }
 }

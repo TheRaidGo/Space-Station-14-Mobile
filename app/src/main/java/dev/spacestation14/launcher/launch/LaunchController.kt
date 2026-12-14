@@ -245,7 +245,8 @@ class LaunchController(
             setStage(4, s[Key.STAGE_GPU])
             val gpu = GpuDetector.detect()
             env.configureGpu(gpu, ::append)
-            val wantGpu = settings.gpuAcceleration && gpu.driver == GpuDriver.PANVK_ZINK
+            val wantGpu = !settings.performanceMode && settings.gpuAcceleration &&
+                gpu.driver != GpuDriver.SOFTWARE
             val gpuAccel = if (wantGpu) env.ensureGpuStack(gpu, ::append) else false
 
             setStage(5, "${s[Key.STAGE_ENGINE]} $engineVersion")
@@ -274,6 +275,10 @@ class LaunchController(
                 append(" --ss14-address '$address'")
                 append(" --cvar display.compat=false")
                 append(" --cvar launch.launcher=true")
+                if (settings.performanceMode) {
+                    append(" --cvar tts.enabled=false")
+                    append(" --cvar hud.fps_counter_visible=false")
+                }
                 engineVersion.takeIf { it.isNotBlank() }?.let { append(" --cvar build.engine_version=$it") }
                 manifestHash?.let { append(" --cvar build.manifest_hash=$it") }
                 build?.version?.takeIf { it.isNotBlank() }?.let { append(" --cvar build.version=$it") }
@@ -293,8 +298,11 @@ class LaunchController(
                 val km = linuxEnvironment.ensureKeymap(::append)
                 if (km != null) wlServer.server.input.setKeymap(km)
             }
-            env.startAudio(::append)
-            audioBridge = dev.spacestation14.launcher.audio.AudioBridge(env.audioFifo).also { it.start() }
+            val audio = !settings.performanceMode
+            if (audio) {
+                env.startAudio(::append)
+                audioBridge = dev.spacestation14.launcher.audio.AudioBridge(env.audioFifo).also { it.start() }
+            }
             gameActive = true
             scope.launch {
                 try {

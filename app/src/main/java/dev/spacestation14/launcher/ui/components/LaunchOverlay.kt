@@ -99,6 +99,10 @@ fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState)
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
+                        TextButton(onClick = { controller.dismiss() }) {
+                            Text(s[Key.OVERLAY_SKIP])
+                        }
+                        Spacer(Modifier.width(8.dp))
                         TextButton(onClick = { controller.cancel() }) {
                             Text(s[Key.OVERLAY_CANCEL], color = MaterialTheme.colorScheme.error)
                         }

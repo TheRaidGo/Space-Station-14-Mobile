@@ -30,6 +30,7 @@ enum class Key {
     SETTINGS_AUTO, SETTINGS_RESOLUTION, SETTINGS_RESOLUTION_DESC, SETTINGS_GPU_TITLE, SETTINGS_GPU_DESC,
     SETTINGS_GAME_SURFACE, SETTINGS_GAME_SURFACE_DESC, SETTINGS_GAME_URL,
     SETTINGS_TOUCH_TITLE, SETTINGS_TOUCH_DESC, SETTINGS_RUSSIAN_KEYBOARD, SETTINGS_RUSSIAN_KEYBOARD_DESC,
+    SETTINGS_PERF_TITLE, SETTINGS_PERF_DESC,
     SETTINGS_INSTALLED_BUILDS,
     SETTINGS_NO_BUILDS, SETTINGS_CLEAR_CLIENT, SETTINGS_CLEAR_ENGINES,
     SETTINGS_CLEAR_HINT, SETTINGS_LINKS, SETTINGS_WEBSITE, SETTINGS_MANAGE_ACCOUNT, SETTINGS_ABOUT,
@@ -57,7 +58,7 @@ enum class Key {
     ERR_CLIENT_EXITED, ERR_CONTENT_BROKEN,
 
     // Overlay
-    OVERLAY_STARTING, OVERLAY_CANCEL, OVERLAY_CLOSE, OVERLAY_RUNNING,
+    OVERLAY_STARTING, OVERLAY_CANCEL, OVERLAY_CLOSE, OVERLAY_RUNNING, OVERLAY_SKIP,
 
     // Game activity
     GAME_STUCK_TITLE, GAME_CLOSE,
@@ -147,6 +148,8 @@ private val EN: Map<Key, String> = mapOf(
     Key.SETTINGS_TOUCH_DESC to "Show the WASD joystick, look pad and action buttons while playing.",
     Key.SETTINGS_RUSSIAN_KEYBOARD to "Russian keyboard layout",
     Key.SETTINGS_RUSSIAN_KEYBOARD_DESC to "Show the RU/EN switch in the in-game keyboard.",
+    Key.SETTINGS_PERF_TITLE to "Performance mode",
+    Key.SETTINGS_PERF_DESC to "Software rendering, no audio, TTS and effects off. Higher FPS on weak devices.",
     Key.SETTINGS_INSTALLED_BUILDS to "Installed engine builds",
     Key.SETTINGS_NO_BUILDS to "No engine builds installed yet.",
     Key.SETTINGS_CLEAR_CLIENT to "Delete client files",
@@ -229,6 +232,7 @@ private val EN: Map<Key, String> = mapOf(
     Key.OVERLAY_CANCEL to "Cancel",
     Key.OVERLAY_CLOSE to "Close",
     Key.OVERLAY_RUNNING to "Starting…",
+    Key.OVERLAY_SKIP to "Skip",
 
     Key.GAME_STUCK_TITLE to "The client did not open a window (stuck loading)",
     Key.GAME_CLOSE to "Close",
@@ -313,6 +317,8 @@ private val RU: Map<Key, String> = mapOf(
     Key.SETTINGS_TOUCH_DESC to "Показывать WASD-джойстик, панель обзора и кнопки действий во время игры.",
     Key.SETTINGS_RUSSIAN_KEYBOARD to "Русская раскладка",
     Key.SETTINGS_RUSSIAN_KEYBOARD_DESC to "Показывать переключатель RU/EN во внутриигровой клавиатуре.",
+    Key.SETTINGS_PERF_TITLE to "Режим производительности",
+    Key.SETTINGS_PERF_DESC to "Софтверный рендер, без звука, TTS и эффектов. Больше FPS на слабых устройствах.",
     Key.SETTINGS_INSTALLED_BUILDS to "Установленные сборки движка",
     Key.SETTINGS_NO_BUILDS to "Сборки движка ещё не установлены.",
     Key.SETTINGS_CLEAR_CLIENT to "Удалить файлы клиента",
@@ -395,6 +401,7 @@ private val RU: Map<Key, String> = mapOf(
     Key.OVERLAY_CANCEL to "Отменить",
     Key.OVERLAY_CLOSE to "Закрыть",
     Key.OVERLAY_RUNNING to "Запуск…",
+    Key.OVERLAY_SKIP to "Пропуск",
 
     Key.GAME_STUCK_TITLE to "Клиент не открыл окно (вечная загрузка)",
     Key.GAME_CLOSE to "Закрыть",

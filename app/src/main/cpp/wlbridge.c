@@ -14,6 +14,10 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #define TAG "wlbridge"
 #define MAX_FDS 28
 #define FN(name) Java_dev_spacestation14_launcher_wl_Native_##name
@@ -174,7 +178,29 @@ JNIEXPORT void JNICALL FN(storeFree)(JNIEnv *env, jclass cls, jlong ptr) {
 // wl_shm ARGB8888 / XRGB8888 is 0xAARRGGBB, bytes B,G,R,A in memory; the store wants bytes R,G,B,A (0xAABBGGRR).
 static inline uint32_t swizzle_row(uint32_t *restrict d, const uint32_t *restrict s, int n, uint32_t alpha) {
     uint32_t all = 0xff000000u;
-    for (int x = 0; x < n; x++) {
+    int x = 0;
+#if defined(__aarch64__)
+    // B,G,R,A -> R,G,B,A, four pixels at a time. Deinterleave/reinterleave the planes
+    // instead of a table lookup so channel order is unambiguous.
+    const uint32x4_t va = vdupq_n_u32(alpha);
+    uint32x4_t vacc = vdupq_n_u32(0xffffffffu);
+    for (; x + 4 <= n; x += 4) {
+        uint32_t tmp[4];
+        uint32x4_t p = vorrq_u32(vld1q_u32(s + x), va);
+        vacc = vandq_u32(vacc, p);
+        vst1q_u32(tmp, p);
+        uint8x16x4_t bgra = vld4q_u8((const uint8_t *) tmp);
+        uint8x16x4_t rgba;
+        rgba.val[0] = bgra.val[2];
+        rgba.val[1] = bgra.val[1];
+        rgba.val[2] = bgra.val[0];
+        rgba.val[3] = bgra.val[3];
+        vst4q_u8((uint8_t *) (d + x), rgba);
+    }
+    all &= vgetq_lane_u32(vacc, 0) & vgetq_lane_u32(vacc, 1) &
+           vgetq_lane_u32(vacc, 2) & vgetq_lane_u32(vacc, 3);
+#endif
+    for (; x < n; x++) {
         uint32_t p = s[x] | alpha;
         all &= p;
         d[x] = (p & 0xff00ff00u) | ((p & 0xffu) << 16) | ((p >> 16) & 0xffu);
@@ -326,7 +352,34 @@ JNIEXPORT void JNICALL FN(windowBlit)(JNIEnv *env, jclass cls, jlong ptr, jlong 
             memcpy(dst + x0, src + (x0 - dx), (size_t) (x1 - x0) * 4);
             continue;
         }
-        for (int x = x0; x < x1;) {
+        int x = x0;
+#if defined(__aarch64__)
+        // Premultiplied source-over for four pixels at a time (the common 1:1 case).
+        if (!scaled && !opaque) {
+            const uint8x16_t alpha_idx = {3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15};
+            const uint8x16_t opaque_alpha = {0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255};
+            for (; x + 4 <= x1;) {
+                const uint32_t *sp = src + (x - dx);
+                uint8x16_t vs = vld1q_u8((const uint8_t *) sp);
+                uint8x16_t va = vqtbl1q_u8(alpha_idx, vs);
+                if (vminvq_u8(va) == 255) {
+                    memcpy(dst + x, sp, 16);
+                    x += 4;
+                    continue;
+                }
+                uint8x16_t vd = vld1q_u8((uint8_t *) (dst + x));
+                uint8x16_t vk = vsubq_u8(vdupq_n_u8(255), va);
+                uint16x8_t lo = vaddq_u16(vmull_u8(vget_low_u8(vd), vget_low_u8(vk)), vdupq_n_u16(128));
+                uint16x8_t hi = vaddq_u16(vmull_u8(vget_high_u8(vd), vget_high_u8(vk)), vdupq_n_u16(128));
+                uint8x16_t kb = vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8));
+                uint8x16_t res = vqaddq_u8(vs, kb);
+                if (!win->translucent) res = vorrq_u8(res, opaque_alpha);
+                vst1q_u8((uint8_t *) (dst + x), res);
+                x += 4;
+            }
+        }
+#endif
+        for (; x < x1;) {
             if (!scaled) {
                 int end = x;
                 while (end < x1 && src[end - dx] >= 0xff000000u) end++;

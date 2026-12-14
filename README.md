@@ -49,6 +49,9 @@ network behaviour against the official Space Wizards endpoints.
   System / English / Русский. Settings → Russian keyboard layout can hide the
   RU/EN switch; the in-game keyboard also has a Gboard-style symbols tab
   (`?123`, `=\<`, `ABC`).
+- **Performance**: Settings → Performance mode switches to software rendering,
+  disables audio/TTS/FPS counter and enables Mesa's shader cache. `wlbridge`
+  uses ARM NEON for shm pixel conversion; content blobs download in parallel.
 - MainActivity is locked to portrait; GameActivity uses sensor landscape.
 
 ### GPU support
