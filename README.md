@@ -1,4 +1,8 @@
-# SS14 Launcher — Android (Kotlin)
+# SS14 Mobile Launcher — Android (Kotlin)
+
+<p align="center">
+  <img src="art/ss14-icon.png" alt="Space Station 14" width="128" />
+</p>
 
 A native Android port of the [Space Station 14 launcher](https://github.com/space-wizards/SS14.Launcher),
 written from scratch in Kotlin with Jetpack Compose. It mirrors the real launcher's
