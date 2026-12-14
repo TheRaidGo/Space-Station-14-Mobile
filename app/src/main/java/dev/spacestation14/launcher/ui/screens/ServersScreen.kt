@@ -50,6 +50,8 @@ import dev.spacestation14.launcher.data.model.isWhitelisted
 import dev.spacestation14.launcher.data.model.languages
 import dev.spacestation14.launcher.data.model.region
 import dev.spacestation14.launcher.di.AppContainer
+import dev.spacestation14.launcher.i18n.Key
+import dev.spacestation14.launcher.i18n.LocalStrings
 import dev.spacestation14.launcher.ui.components.LoadingState
 import dev.spacestation14.launcher.ui.components.MessageState
 import dev.spacestation14.launcher.ui.components.PlayerBadge
@@ -114,6 +116,7 @@ fun ServersScreen(
     onServerClick: (HubServerListEntry) -> Unit
 ) {
     val viewModel: ServersViewModel = viewModel(factory = factoryOf { ServersViewModel(container) })
+    val s = LocalStrings.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settings by container.settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val favorites = settings.favoriteServers
@@ -133,15 +136,16 @@ fun ServersScreen(
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
-            title = "Серверы",
-            subtitle = if (state.loading) "Загрузка…" else "${state.servers.size} серверов онлайн"
+            title = s[Key.SERVERS_TITLE],
+            subtitle = if (state.loading) s[Key.LOADING]
+            else s[Key.SERVERS_ONLINE].format(state.servers.size)
         ) {
             if (state.refreshing) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(8.dp))
             }
             IconButton(onClick = viewModel::refresh, enabled = !state.refreshing) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "Обновить")
+                Icon(Icons.Outlined.Refresh, contentDescription = s[Key.SERVERS_REFRESH])
             }
         }
 
@@ -149,7 +153,7 @@ fun ServersScreen(
             value = state.query,
             onValueChange = viewModel::onQueryChange,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            placeholder = { Text("Поиск серверов") },
+            placeholder = { Text(s[Key.SERVERS_SEARCH]) },
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
             singleLine = true,
             shape = RoundedCornerShape(10.dp)
@@ -159,19 +163,19 @@ fun ServersScreen(
         TableHeader()
 
         when {
-            state.loading -> LoadingState("Загрузка списка серверов…")
+            state.loading -> LoadingState(s[Key.SERVERS_LOADING])
 
             state.error != null && state.servers.isEmpty() -> MessageState(
-                title = "Не удалось загрузить серверы",
+                title = s[Key.SERVERS_ERROR_TITLE],
                 message = state.error,
-                actionLabel = "Повторить",
+                actionLabel = s[Key.RETRY],
                 onAction = viewModel::refresh
             )
 
             filtered.isEmpty() -> MessageState(
-                title = "Серверы не найдены",
-                message = if (state.query.isBlank()) "Хаб вернул пустой список."
-                else "Нет совпадений по «${state.query}»."
+                title = s[Key.SERVERS_EMPTY_TITLE],
+                message = if (state.query.isBlank()) s[Key.SERVERS_EMPTY_HUB]
+                else s[Key.SERVERS_EMPTY_QUERY].format(state.query)
             )
 
             else -> LazyColumn(Modifier.fillMaxSize().background(Ss14Colors.ListBackground)) {
@@ -198,6 +202,7 @@ fun ServersScreen(
 
 @Composable
 private fun TableHeader() {
+    val s = LocalStrings.current
     Column {
         Row(
             modifier = Modifier
@@ -206,13 +211,13 @@ private fun TableHeader() {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "СЕРВЕР",
+                s[Key.SERVERS_COL_SERVER],
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelSmall,
                 color = Ss14Colors.SubText
             )
             Text(
-                "ИГРОКИ",
+                s[Key.SERVERS_COL_PLAYERS],
                 modifier = Modifier.width(56.dp),
                 style = MaterialTheme.typography.labelSmall,
                 color = Ss14Colors.SubText,
@@ -233,6 +238,7 @@ private fun ServerRow(
     onToggleFavorite: () -> Unit,
     onLaunch: () -> Unit
 ) {
+    val s = LocalStrings.current
     val status = entry.statusData
     val background = if (index % 2 == 0) Ss14Colors.Stripe else Ss14Colors.ListBackground
 
@@ -283,12 +289,12 @@ private fun ServerRow(
         IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
             Icon(
                 imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                contentDescription = if (isFavorite) "Убрать из избранного" else "В избранное",
+                contentDescription = if (isFavorite) s[Key.SERVERS_FAV_REMOVE] else s[Key.SERVERS_FAV_ADD],
                 tint = if (isFavorite) Ss14Colors.NanoGold else Ss14Colors.SubText
             )
         }
         Ss14MiniButton(
-            text = "Войти",
+            text = s[Key.SERVERS_JOIN],
             onClick = onLaunch,
             modifier = Modifier.width(80.dp)
         )

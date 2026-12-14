@@ -45,6 +45,8 @@ import dev.spacestation14.launcher.data.model.NewsItem
 import dev.spacestation14.launcher.data.local.AppSettings
 import dev.spacestation14.launcher.data.model.displayName
 import dev.spacestation14.launcher.di.AppContainer
+import dev.spacestation14.launcher.i18n.Key
+import dev.spacestation14.launcher.i18n.LocalStrings
 import dev.spacestation14.launcher.ui.components.SectionTitle
 import dev.spacestation14.launcher.ui.components.Ss14MiniButton
 import dev.spacestation14.launcher.ui.factoryOf
@@ -92,6 +94,7 @@ fun HomeScreen(
     onOpenServer: (String) -> Unit
 ) {
     val viewModel: HomeViewModel = viewModel(factory = factoryOf { HomeViewModel(container) })
+    val s = LocalStrings.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val servers by container.serverRepository.servers.collectAsStateWithLifecycle()
     val settings by container.settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
@@ -128,7 +131,7 @@ fun HomeScreen(
                     color = Ss14Colors.Foreground
                 )
                 Text(
-                    "Многопользовательская симуляция жизни на космической станции",
+                    s[Key.HOME_TAGLINE],
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -137,10 +140,10 @@ fun HomeScreen(
                     Button(onClick = onPlay, modifier = Modifier.height(46.dp)) {
                         Icon(Icons.Outlined.PlayArrow, contentDescription = null)
                         Spacer(Modifier.size(6.dp))
-                        Text("ИГРАТЬ", fontWeight = FontWeight.Bold)
+                        Text(s[Key.HOME_PLAY], fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(onClick = onOpenNews, modifier = Modifier.height(46.dp)) {
-                        Text("Новости")
+                        Text(s[Key.TAB_NEWS])
                     }
                 }
             }
@@ -148,14 +151,19 @@ fun HomeScreen(
 
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatCard("Серверов", servers.size.toString(), Modifier.weight(1f), onPlay)
-            StatCard("Новостей", state.news.size.toString(), Modifier.weight(1f), onOpenNews)
-            StatCard("Linux", if (state.linuxReady) "готов" else "нет", Modifier.weight(1f), onOpenLinux)
+            StatCard(s[Key.HOME_STAT_SERVERS_N], servers.size.toString(), Modifier.weight(1f), onPlay)
+            StatCard(s[Key.HOME_STAT_NEWS_N], state.news.size.toString(), Modifier.weight(1f), onOpenNews)
+            StatCard(
+                s[Key.HOME_LINUX],
+                if (state.linuxReady) s[Key.HOME_READY] else s[Key.HOME_NOT_READY],
+                Modifier.weight(1f),
+                onOpenLinux
+            )
         }
 
         Spacer(Modifier.height(6.dp))
         if (favoriteServers.isNotEmpty()) {
-            SectionTitle("Избранное")
+            SectionTitle(s[Key.HOME_FAVORITES])
             favoriteServers.forEach { entry ->
                 Card(
                     onClick = { onOpenServer(entry.address) },
@@ -189,7 +197,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Ss14MiniButton(
-                            text = "Войти",
+                            text = s[Key.HOME_JOIN],
                             onClick = {
                                 container.launchController.start(entry.address, entry.statusData.displayName())
                             },
@@ -201,10 +209,10 @@ fun HomeScreen(
             Spacer(Modifier.height(6.dp))
         }
 
-        SectionTitle("Последние новости")
+        SectionTitle(s[Key.HOME_LATEST_NEWS])
         if (state.news.isEmpty()) {
             Text(
-                if (state.loading) "Загрузка…" else "Нет новостей",
+                if (state.loading) s[Key.LOADING] else s[Key.HOME_NO_NEWS],
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -238,7 +246,7 @@ fun HomeScreen(
 
         Spacer(Modifier.height(20.dp))
         OutlinedButton(onClick = onOpenAccount, modifier = Modifier.fillMaxWidth()) {
-            Text("Аккаунт Space Station 14")
+            Text(s[Key.HOME_ACCOUNT_BUTTON])
         }
         Spacer(Modifier.height(24.dp))
     }

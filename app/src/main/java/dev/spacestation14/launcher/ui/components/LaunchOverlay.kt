@@ -35,11 +35,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.spacestation14.launcher.launch.LaunchController
 import dev.spacestation14.launcher.launch.StageState
+import dev.spacestation14.launcher.i18n.Key
+import dev.spacestation14.launcher.i18n.LocalStrings
 import dev.spacestation14.launcher.ui.theme.Ss14Colors
 
 @Composable
 fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState) {
     if (!state.active) return
+    val s = LocalStrings.current
     val canClose = state.finished || state.error != null
     val clipboard = LocalClipboardManager.current
 
@@ -61,7 +64,7 @@ fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState)
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 Text(
-                    if (state.title.isBlank()) "Запуск…" else state.title,
+                    if (state.title.isBlank()) s[Key.OVERLAY_STARTING] else state.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Ss14Colors.NanoGold
@@ -97,7 +100,7 @@ fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState)
                         horizontalArrangement = Arrangement.End
                     ) {
                         TextButton(onClick = { controller.cancel() }) {
-                            Text("Отменить", color = MaterialTheme.colorScheme.error)
+                            Text(s[Key.OVERLAY_CANCEL], color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -133,11 +136,11 @@ fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState)
                     TextButton(onClick = {
                         clipboard.setText(AnnotatedString(controller.logText()))
                     }) {
-                        Text("Копировать лог")
+                        Text(s[Key.COPY_LOG])
                     }
                     Spacer(Modifier.width(4.dp))
                     TextButton(onClick = { if (canClose) controller.dismiss() }, enabled = canClose) {
-                        Text(if (canClose) "Закрыть" else "Запуск…")
+                        Text(if (canClose) s[Key.OVERLAY_CLOSE] else s[Key.OVERLAY_RUNNING])
                     }
                 }
             }

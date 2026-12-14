@@ -23,8 +23,9 @@ data class AppSettings(
     val launchCommand: String = "",
     val favoriteServers: Set<String> = emptySet(),
     val resolution: String = "960x540",
-    val displayBackend: String = "vnc",
-    val gpuAcceleration: Boolean = true
+    val gpuAcceleration: Boolean = true,
+    val language: String = "system",
+    val russianKeyboard: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -37,8 +38,9 @@ class SettingsStore(private val context: Context) {
         val LAUNCH_COMMAND = stringPreferencesKey("launch_command")
         val FAVORITE_SERVERS = stringSetPreferencesKey("favorite_servers")
         val RESOLUTION = stringPreferencesKey("resolution")
-        val DISPLAY_BACKEND = stringPreferencesKey("display_backend")
         val GPU_ACCELERATION = booleanPreferencesKey("gpu_acceleration")
+        val LANGUAGE = stringPreferencesKey("language")
+        val RUSSIAN_KEYBOARD = booleanPreferencesKey("russian_keyboard")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data
@@ -52,8 +54,9 @@ class SettingsStore(private val context: Context) {
                 launchCommand = prefs[Keys.LAUNCH_COMMAND] ?: "",
                 favoriteServers = prefs[Keys.FAVORITE_SERVERS] ?: emptySet(),
                 resolution = prefs[Keys.RESOLUTION] ?: "960x540",
-                displayBackend = prefs[Keys.DISPLAY_BACKEND] ?: "vnc",
-                gpuAcceleration = prefs[Keys.GPU_ACCELERATION] ?: true
+                gpuAcceleration = prefs[Keys.GPU_ACCELERATION] ?: true,
+                language = prefs[Keys.LANGUAGE] ?: "system",
+                russianKeyboard = prefs[Keys.RUSSIAN_KEYBOARD] ?: true
             )
         }
 
@@ -94,11 +97,15 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.RESOLUTION] = resolution.trim() }
     }
 
-    suspend fun setDisplayBackend(backend: String) {
-        context.settingsDataStore.edit { it[Keys.DISPLAY_BACKEND] = backend.trim() }
-    }
-
     suspend fun setGpuAcceleration(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.GPU_ACCELERATION] = enabled }
+    }
+
+    suspend fun setLanguage(language: String) {
+        context.settingsDataStore.edit { it[Keys.LANGUAGE] = language.trim() }
+    }
+
+    suspend fun setRussianKeyboard(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.RUSSIAN_KEYBOARD] = enabled }
     }
 }

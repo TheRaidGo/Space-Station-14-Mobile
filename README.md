@@ -15,31 +15,46 @@ network behaviour against the official Space Wizards endpoints.
 - **Engine manager** — resolves a server's advertised engine version from the
   Robust build manifest, downloads the correct platform archive, verifies its
   SHA-256 and safely extracts it into app storage.
-- **Playable surface + touch controls** — “Play in launcher” opens a full-screen
-  game surface (WebView) with an on-screen **WASD joystick**, a look pad and
-  action buttons (LMB/RMB, E, R, Q, Shift, Tab, Jump). Keyboard/mouse/pointer
-  events are injected into the page; the soft keyboard can be summoned for chat.
+- **Native Linux client** — downloads a `proot` rootfs (Ubuntu 24.04), SDL3 and
+  the .NET runtime, installs the server's RobustToolbox `linux-arm64` build and
+  content, then runs the real `Robust.Client.dll` inside the phone.
+- **In-process Wayland compositor** — the guest renders through SDL3/Wayland into
+  an in-process compositor (`wl/`) that blits `wl_shm` buffers into an Android
+  `SurfaceView`. Touch controls sit on top: WASD joystick, look pad, LMB/RMB and
+  action buttons, plus an in-game keyboard (EN/RU, optional).
 - **Connect hand-off** — builds an `ss14://` / `ss14s://` URI and hands it to an
   installed SS14 client (or any handler) via an Android `ACTION_VIEW` intent.
 
-### A note on "native port"
+### How it runs
 
-RobustToolbox / the desktop SS14 client has no official Android runtime, so the
-Windows/game binary cannot be executed natively on a phone by any Java/Kotlin
-launcher. This project therefore ships a **native launcher plus a playable game
-surface**:
+- The launcher UI (hub, auth, news, engine/content download) is native Kotlin.
+- The game is the **actual Linux SS14 client**, executed with `proot` in an
+  Ubuntu rootfs. `X11/VNC has been removed`; the only display backend is the
+  built-in Wayland compositor.
+- The compositor advertises `wl_shm` only (no dma-buf), so it works with a
+  software or Zink renderer and never needs a kernel DRM node.
+- GPU acceleration is optional and detected per device:
+  - **Adreno 6xx+**: Turnip (Vulkan) + Zink;
+  - **Mali**: PanVK-kbase (Vulkan) + Zink;
+  - everything else (PowerVR, Xclipse, older Adreno/Mali): llvmpipe.
+  The driver is probed (`eglinfo`) and the launcher falls back to software if the
+  probe fails.
+- **Languages**: English is the default for non-Russian devices; Russian is
+  selected automatically on Russian phones. Settings → Language switches
+  System / English / Русский.
 
-- All real launcher features (hub, auth, news, build download) run natively.
-- “Play in launcher” hosts a full-screen **WebView game surface** with the touch
-  overlay. Point it (Settings → *Game surface*) at any web-hosted build or
-  remote-play/streaming client; `{connect}` is replaced with the selected
-  server’s `ss14://` address.
-- “Open in SS14 client” still hands the `ss14://` URI to an installed handler.
+### GPU support
 
-To run the *actual desktop SS14 client* on Android you need a compatibility
-layer (e.g. an emulator such as Winlator) or game streaming (Moonlight/Steam
-Link). Such a client can be embedded as the game-surface target, and the touch
-overlay is designed to drive it.
+| GPU | Driver | Status |
+| --- | --- | --- |
+| Qualcomm Adreno 6xx/7xx/8xx | Turnip + Zink | hardware |
+| ARM Mali (Valhall/Immortalis, many Bifrost) | PanVK-kbase + Zink | hardware |
+| Google Tensor, Exynos (Mali) | PanVK-kbase + Zink | hardware |
+| Adreno 5xx and older | — | software (llvmpipe) |
+| PowerVR / Xclipse / other | — | software (llvmpipe) |
+
+Only the two open Vulkan drivers can be used inside `proot`; proprietary Android
+GPU blobs are not usable there. The software path always works.
 
 ## Project layout
 
@@ -55,12 +70,16 @@ app/src/main/java/dev/spacestation14/launcher/
 │   ├── local/                # DataStore: settings + auth token
 │   └── repo/                 # ServerRepository, AccountRepository
 ├── engine/EngineManager.kt   # download + SHA-256 verify + unzip
+├── linux/                    # proot rootfs, apt, GPU drivers, content, launch
+├── wl/                       # in-process Wayland compositor + SurfaceView host
+├── audio/AudioBridge.kt      # PulseAudio pipe-sink -> AudioTrack
+├── i18n/Strings.kt           # English/Russian strings, system-language resolution
 └── ui/
     ├── LauncherApp.kt        # nav + bottom bar
     ├── theme/Theme.kt        # Material 3 theme
-    ├── game/                 # GameActivity, WebView surface, touch controls
+    ├── game/                 # GameActivity, Wayland surface, touch controls
     ├── components/Common.kt
-    └── screens/              # Servers, ServerDetail, News, Account, Settings
+    └── screens/              # Servers, ServerDetail, News, Account, Settings, Linux
 ```
 
 ## Building

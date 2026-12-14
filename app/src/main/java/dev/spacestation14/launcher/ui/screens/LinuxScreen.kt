@@ -40,6 +40,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.spacestation14.launcher.di.AppContainer
+import dev.spacestation14.launcher.i18n.I18n
+import dev.spacestation14.launcher.i18n.Key
+import dev.spacestation14.launcher.i18n.LocalStrings
 import dev.spacestation14.launcher.linux.DistroKind
 import dev.spacestation14.launcher.linux.GpuDetector
 import dev.spacestation14.launcher.linux.GpuInfo
@@ -67,7 +70,6 @@ data class LinuxUiState(
     val log: List<String> = emptyList(),
     val error: String? = null,
     val launchCommand: String = "",
-    val display: String = ":0",
     val lastExit: Int? = null,
     val targetConnect: String? = null
 )
@@ -133,47 +135,48 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
         if (_state.value.busy) return
         viewModelScope.launch(Dispatchers.IO) {
             val env = container.linuxEnvironment
+            val s = I18n.current
             _state.update {
                 it.copy(busy = true, error = null, log = emptyList(), fraction = null, lastExit = null)
             }
             try {
                 val distro = _state.value.distro
                 if (!env.isProotInstalled()) {
-                    phase("Установка proot…")
+                    phase(s[Key.LINUX_PHASE_PROOT])
                     env.installProot(::append)
                     refresh()
                 }
                 if (!env.isRootfsInstalled()) {
-                    phase("Скачивание дистрибутива ${distro.displayName}…")
+                    phase(s[Key.LINUX_PHASE_DISTRO].format(distro.displayName))
                     env.installDistro(distro, false, ::progress, ::append)
                     refresh()
                 }
-                phase("Установка пакетов…")
+                phase(s[Key.LINUX_PHASE_PACKAGES])
                 env.installPackages(distro, ::append)
 
-                phase("Настройка GPU…")
+                phase(s[Key.LINUX_PHASE_GPU])
                 val gpu = _state.value.gpu ?: GpuDetector.detect().also { detected ->
                     _state.update { it.copy(gpu = detected) }
                 }
                 env.configureGpu(gpu, ::append)
 
                 if (engineVersion.isNullOrBlank()) {
-                    throw IOException("Сервер не сообщил версию движка")
+                    throw IOException(s[Key.ERR_NO_ENGINE_VERSION])
                 }
-                phase("Поиск движка $engineVersion…")
+                phase(s[Key.LINUX_PHASE_ENGINE_SEARCH].format(engineVersion))
                 val build = container.engineManager.resolve(engineVersion, "linux-arm64")
-                    ?: throw IOException("Нет сборки linux-arm64 для движка $engineVersion")
+                    ?: throw IOException(s[Key.ERR_NO_LINUX_ARM64].format(engineVersion))
                 val engineDir = container.engineManager.installDir(build.version, build.platform)
                 if (!container.engineManager.isInstalled(build.version, build.platform)) {
-                    phase("Скачивание движка (${build.platform})…")
+                    phase(s[Key.LINUX_PHASE_ENGINE_DOWNLOAD].format(build.platform))
                     container.engineManager.install(build) { downloaded, total ->
                         progress(downloaded, total)
                     }
                 } else {
-                    append("Движок уже скачан (${build.platform}).")
+                    append(s[Key.LINUX_ENGINE_CACHED].format(build.platform))
                 }
 
-                phase("Подготовка клиента…")
+                phase(s[Key.LINUX_PHASE_CLIENT])
                 val baseCommand = env.prepareClient(
                     engineDir,
                     manifestUrl,
@@ -207,19 +210,18 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
                 _state.update { it.copy(launchCommand = command) }
                 runCatching { container.settingsStore.setLaunchCommand(command) }
 
-                phase("Запуск игры…")
+                phase(s[Key.LINUX_PHASE_GAME])
                 val code = env.launch(
                     commandLine = command,
-                    display = _state.value.display,
                     connectUri = connect,
                     onLine = ::append
                 )
                 _state.update { it.copy(lastExit = code) }
-                append("Код выхода: $code")
+                append(s[Key.LINUX_EXIT_CODE].format(code))
             } catch (e: Exception) {
                 Log.e("SS14Linux", "play failed", e)
-                _state.update { it.copy(error = e.message ?: "Ошибка запуска") }
-                append("ERROR: ${e.message}")
+                _state.update { it.copy(error = e.message ?: s[Key.LINUX_ERROR_LAUNCH]) }
+                append(s[Key.LOG_ERROR_PREFIX].format(e.message))
             } finally {
                 _state.update { it.copy(busy = false, fraction = null, phase = "") }
                 refresh()
@@ -240,12 +242,15 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
             )
         }
         if (logResult) {
+            val s = I18n.current
             append(
-                "Статус: proot=${if (proot) "установлен" else "нет"}, " +
-                    "rootfs=${if (rootfs) "установлен" else "нет"}, " +
-                    "дистрибутив=${distro ?: "—"}"
+                s[Key.LINUX_STATUS_LINE].format(
+                    if (proot) s[Key.LINUX_INSTALLED] else s[Key.LINUX_NOT_INSTALLED],
+                    if (rootfs) s[Key.LINUX_INSTALLED] else s[Key.LINUX_NOT_INSTALLED],
+                    distro ?: "—"
+                )
             )
-            append(if (env.isReady()) "Окружение готово к запуску." else "Окружение ещё не установлено.")
+            append(if (env.isReady()) s[Key.LINUX_ENV_READY] else s[Key.LINUX_NOT_INSTALLED])
         }
     }
 
@@ -257,56 +262,53 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(launchCommand = command) }
     }
 
-    fun setDisplay(display: String) {
-        _state.update { it.copy(display = display) }
-    }
-
     fun install(force: Boolean) {
         if (_state.value.busy) return
         val distro = _state.value.distro
 
         viewModelScope.launch(Dispatchers.IO) {
             val env = container.linuxEnvironment
+            val s = I18n.current
             _state.update {
                 it.copy(busy = true, error = null, log = emptyList(), fraction = null, lastExit = null)
             }
             try {
                 val alreadyInstalled = env.isReady() && env.installedDistro() == distro.name
                 if (alreadyInstalled && !force) {
-                    append("Окружение уже установлено (${distro.displayName}) — загрузка и установка пакетов пропущены.")
-                    phase("Настройка GPU…")
+                    append(s[Key.LINUX_ENV_ALREADY].format(distro.displayName))
+                    phase(s[Key.LINUX_PHASE_GPU])
                     val gpu = _state.value.gpu ?: GpuDetector.detect().also { detected ->
                         _state.update { it.copy(gpu = detected) }
                     }
                     env.configureGpu(gpu, ::append)
-                    phase("Готово")
-                    append("Окружение готово к запуску.")
+                    phase(s[Key.LINUX_PHASE_DONE])
+                    append(s[Key.LINUX_ENV_READY])
                     return@launch
                 }
 
-                phase("Установка proot…")
+                phase(s[Key.LINUX_PHASE_PROOT])
                 env.installProot(::append)
                 refresh()
 
-                phase("Скачивание дистрибутива…")
+                phase(s[Key.LINUX_PHASE_DISTRO].format(distro.displayName))
                 env.installDistro(distro, force, ::progress, ::append)
                 refresh()
 
-                phase("Установка пакетов и GPU-драйверов…")
+                phase(s[Key.LINUX_PHASE_PACKAGES])
                 env.installPackages(distro, ::append)
 
-                phase("Настройка GPU…")
+                phase(s[Key.LINUX_PHASE_GPU])
                 val gpu = _state.value.gpu ?: GpuDetector.detect().also { detected ->
                     _state.update { it.copy(gpu = detected) }
                 }
                 env.configureGpu(gpu, ::append)
 
-                phase("Готово")
-                append("Окружение готово к запуску.")
+                phase(s[Key.LINUX_PHASE_DONE])
+                append(s[Key.LINUX_ENV_READY])
             } catch (e: Exception) {
                 Log.e("SS14Linux", "install failed", e)
-                _state.update { it.copy(error = e.message ?: "Ошибка установки") }
-                append("ERROR: ${e.message}")
+                _state.update { it.copy(error = e.message ?: s[Key.LINUX_ERROR_INSTALL]) }
+                append(s[Key.LOG_ERROR_PREFIX].format(e.message))
             } finally {
                 _state.update { it.copy(busy = false, fraction = null, phase = "") }
                 refresh()
@@ -316,9 +318,10 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
 
     fun launch(connectUri: String = _state.value.targetConnect ?: "") {
         if (_state.value.busy) return
+        val s = I18n.current
         val command = _state.value.launchCommand.trim()
         if (command.isEmpty()) {
-            _state.update { it.copy(error = "Укажи команду запуска игры") }
+            _state.update { it.copy(error = s[Key.LINUX_SPECIFY_COMMAND]) }
             return
         }
 
@@ -326,7 +329,7 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
             val env = container.linuxEnvironment
             runCatching { container.settingsStore.setLaunchCommand(command) }
             _state.update { it.copy(busy = true, error = null, lastExit = null) }
-            append("=== Запуск ===")
+            append("=== ${s[Key.LINUX_LAUNCH_TITLE]} ===")
             try {
                 val engineVersion = Regex("--cvar build\\.engine_version=(\\S+)").find(command)?.groupValues?.get(1)
                 val manifestUrl = Regex("--cvar build\\.manifest_url=(\\S+)").find(command)?.groupValues?.get(1)
@@ -335,9 +338,9 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
                 if (engineVersion != null && manifestUrl != null && manifestDownloadUrl != null) {
                     val engineDir = container.engineManager.installDir(engineVersion, "linux-arm64")
                     if (engineDir.exists()) {
-                        phase("Проверка пакетов…")
+                        phase(s[Key.LINUX_PHASE_CHECK_PACKAGES])
                         env.installPackages(_state.value.distro, ::append)
-                        phase("Проверка контента…")
+                        phase(s[Key.LINUX_PHASE_CHECK_CONTENT])
                         env.syncClient(
                             engineDir,
                             manifestUrl,
@@ -351,15 +354,14 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
                 }
                 val code = env.launch(
                     commandLine = command,
-                    display = _state.value.display,
                     connectUri = connectUri,
                     onLine = ::append
                 )
                 _state.update { it.copy(lastExit = code) }
-                append("Код выхода: $code")
+                append(s[Key.LINUX_EXIT_CODE].format(code))
             } catch (e: Exception) {
-                _state.update { it.copy(error = e.message ?: "Ошибка запуска") }
-                append("ERROR: ${e.message}")
+                _state.update { it.copy(error = e.message ?: s[Key.LINUX_ERROR_LAUNCH]) }
+                append(s[Key.LOG_ERROR_PREFIX].format(e.message))
             } finally {
                 _state.update { it.copy(busy = false) }
             }
@@ -391,11 +393,11 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
 fun LinuxScreen(container: AppContainer) {
     val viewModel: LinuxViewModel = viewModel(factory = factoryOf { LinuxViewModel(container) })
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val s = LocalStrings.current
 
     LaunchedEffect(Unit) { viewModel.playPending() }
 
     var command by remember(state.launchCommand) { mutableStateOf(state.launchCommand) }
-    var display by remember(state.display) { mutableStateOf(state.display) }
     var pendingConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     Column(Modifier.fillMaxSize()) {
@@ -410,14 +412,14 @@ fun LinuxScreen(container: AppContainer) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
         ) {
-            SectionTitle("Состояние")
+            SectionTitle(s[Key.LINUX_STATE])
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     StatusRow("proot", state.prootInstalled)
                     StatusRow("Rootfs", state.rootfsInstalled)
                     state.installedDistro?.let {
                         Text(
-                            "Дистрибутив: $it",
+                            s[Key.LINUX_DISTRIBUTION_LINE].format(it),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -428,7 +430,7 @@ fun LinuxScreen(container: AppContainer) {
                             "GPU: ${gpu.vendor} → ${gpu.driver.name}" +
                                 (gpu.renderer?.let { " ($it)" } ?: "")
                         } else {
-                            "GPU: определение…"
+                            s[Key.LINUX_GPU_DETECTING]
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -437,7 +439,7 @@ fun LinuxScreen(container: AppContainer) {
             }
 
             Spacer(Modifier.height(12.dp))
-            SectionTitle("Дистрибутив")
+            SectionTitle(s[Key.LINUX_DISTRIBUTION])
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -447,7 +449,7 @@ fun LinuxScreen(container: AppContainer) {
                         selected = state.distro == distro,
                         onClick = { viewModel.setDistro(distro) },
                         enabled = !state.busy,
-                        label = { Text("${distro.displayName} · ~${distro.approxSizeMb} МБ") }
+                        label = { Text("${distro.displayName} · ~${distro.approxSizeMb} MB") }
                     )
                 }
             }
@@ -456,13 +458,13 @@ fun LinuxScreen(container: AppContainer) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!state.rootfsInstalled) {
                     Ss14Button(
-                        text = "Установить всё",
+                        text = s[Key.LINUX_INSTALL_ALL],
                         onClick = { viewModel.install(false) },
                         enabled = !state.busy
                     )
                 } else {
                     Ss14Button(
-                        text = "Переустановить",
+                        text = s[Key.LINUX_REINSTALL],
                         onClick = {
                             pendingConfirm = {
                                 viewModel.install(true)
@@ -472,7 +474,7 @@ fun LinuxScreen(container: AppContainer) {
                     )
                 }
                 Ss14Button(
-                    text = "Обновить",
+                    text = s[Key.REFRESH],
                     onClick = {
                         pendingConfirm = {
                             viewModel.refresh(true)
@@ -506,10 +508,10 @@ fun LinuxScreen(container: AppContainer) {
             HorizontalDivider()
             Spacer(Modifier.height(8.dp))
 
-            SectionTitle("Запуск игры")
+            SectionTitle(s[Key.LINUX_LAUNCH_TITLE])
             state.targetConnect?.let { target ->
                 Text(
-                    "Сервер: $target",
+                    s[Key.LINUX_SERVER_LINE].format(target),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -520,21 +522,13 @@ fun LinuxScreen(container: AppContainer) {
                 onValueChange = { command = it; viewModel.setCommand(it) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("Команда (поддерживает {connect})") },
+                label = { Text(s[Key.LINUX_COMMAND]) },
                 placeholder = { Text("./run.sh --connect {connect}") }
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = display,
-                onValueChange = { display = it; viewModel.setDisplay(it) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("DISPLAY") }
             )
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Ss14Button(
-                    text = "Запустить",
+                    text = s[Key.LINUX_LAUNCH],
                     onClick = { viewModel.launch() },
                     enabled = !state.busy && state.rootfsInstalled,
                     big = true
@@ -554,9 +548,9 @@ fun LinuxScreen(container: AppContainer) {
             Spacer(Modifier.height(8.dp))
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                SectionTitle("Лог")
+                SectionTitle(s[Key.LINUX_LOG])
                 TextButton(onClick = viewModel::clearLog, enabled = state.log.isNotEmpty()) {
-                    Text("Очистить")
+                    Text(s[Key.CLEAR])
                 }
             }
             LogView(state.log)
@@ -567,7 +561,7 @@ fun LinuxScreen(container: AppContainer) {
 
     pendingConfirm?.let { action ->
         Ss14ConfirmDialog(
-            message = "Вы уверены?",
+            message = s[Key.CONFIRM_MESSAGE],
             onConfirm = {
                 action()
                 pendingConfirm = null
@@ -579,10 +573,11 @@ fun LinuxScreen(container: AppContainer) {
 
 @Composable
 private fun StatusRow(label: String, ok: Boolean) {
+    val s = LocalStrings.current
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
         Text(
-            if (ok) "установлен" else "нет",
+            if (ok) s[Key.LINUX_INSTALLED] else s[Key.LINUX_NOT_INSTALLED],
             style = MaterialTheme.typography.bodyMedium,
             color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.Medium
@@ -592,6 +587,7 @@ private fun StatusRow(label: String, ok: Boolean) {
 
 @Composable
 private fun LogView(lines: List<String>) {
+    val s = LocalStrings.current
     val scroll = rememberScrollState()
     LaunchedEffect(lines.size) {
         scroll.animateScrollTo(scroll.maxValue)
@@ -606,7 +602,7 @@ private fun LogView(lines: List<String>) {
         ) {
             if (lines.isEmpty()) {
                 Text(
-                    "Пока пусто.",
+                    s[Key.LINUX_EMPTY_LOG],
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

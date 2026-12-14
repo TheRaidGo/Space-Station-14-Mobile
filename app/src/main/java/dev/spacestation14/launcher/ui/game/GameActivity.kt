@@ -2,13 +2,9 @@ package dev.spacestation14.launcher.ui.game
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -37,14 +33,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -53,7 +47,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.spacestation14.launcher.SS14Application
 import dev.spacestation14.launcher.data.local.AppSettings
 import dev.spacestation14.launcher.di.AppContainer
+import dev.spacestation14.launcher.i18n.Key
+import dev.spacestation14.launcher.i18n.LocalStrings
 import dev.spacestation14.launcher.ui.theme.SS14Theme
+import dev.spacestation14.launcher.ui.LocalizedContent
 import dev.spacestation14.launcher.wl.BTN_LEFT
 import dev.spacestation14.launcher.wl.BTN_RIGHT
 import dev.spacestation14.launcher.wl.SurfaceHit
@@ -64,12 +61,10 @@ import dev.spacestation14.launcher.wl.XdgToplevel
 import kotlinx.coroutines.delay
 
 /**
- * Shows the running Linux app, either through the local VNC (x11vnc, stable) or
- * the in-process Wayland compositor (experimental). Touch controls on top.
+ * Shows the running Linux app through the in-process Wayland compositor.
+ * Touch controls are drawn on top.
  */
 class GameActivity : ComponentActivity() {
-
-    private val vnc = VncClient()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,16 +77,17 @@ class GameActivity : ComponentActivity() {
         }
         val container = (application as SS14Application).container
         setContent {
-            SS14Theme {
-                val settings by container.settingsStore.settings
-                    .collectAsStateWithLifecycle(initialValue = AppSettings())
-                GameScreen(
-                    container = container,
-                    backend = settings.displayBackend,
-                    resolution = settings.resolution,
-                    vnc = vnc,
-                    onExit = { finish() }
-                )
+            LocalizedContent(container) {
+                SS14Theme {
+                    val settings by container.settingsStore.settings
+                        .collectAsStateWithLifecycle(initialValue = AppSettings())
+                    GameScreen(
+                        container = container,
+                        resolution = settings.resolution,
+                        russianKeyboard = settings.russianKeyboard,
+                        onExit = { finish() }
+                    )
+                }
             }
         }
     }
@@ -127,7 +123,6 @@ class GameActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        vnc.stop()
         if (instance?.get() === this) instance = null
         super.onDestroy()
     }
@@ -159,9 +154,8 @@ class GameActivity : ComponentActivity() {
 @Composable
 private fun GameScreen(
     container: AppContainer,
-    backend: String,
     resolution: String,
-    vnc: VncClient,
+    russianKeyboard: Boolean,
     onExit: () -> Unit
 ) {
     var keyboardVisible by remember { mutableStateOf(false) }
@@ -170,108 +164,15 @@ private fun GameScreen(
     BackHandler {
         if (keyboardVisible) keyboardVisible = false
     }
-    if (backend == "wayland") {
-        WaylandGame(
-            wl = container.wlServer,
-            resolution = resolution,
-            keyboardVisible = keyboardVisible,
-            onKeyboardVisibleChange = { keyboardVisible = it },
-            onExit = onExit,
-            logLines = launchState.log
-        )
-    } else {
-        VncGame(vnc, keyboardVisible) { keyboardVisible = it }
-    }
-}
-
-// ---- VNC backend ----------------------------------------------------------
-
-@Composable
-private fun VncGame(
-    vnc: VncClient,
-    keyboardVisible: Boolean,
-    onKeyboardVisibleChange: (Boolean) -> Unit
-) {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    DisposableEffect(Unit) {
-        vnc.start(scope)
-        onDispose { vnc.stop() }
-    }
-    val status by vnc.status.collectAsStateWithLifecycle()
-    val input = remember(vnc) { VncInputTarget(vnc) }
-
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx -> VncView(ctx, vnc) })
-
-        if (status.connected) {
-            Box(
-                Modifier.fillMaxSize().pointerInput(vnc) {
-                    awaitPointerEventScope {
-                        var active: PointerId? = null
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            for (change in event.changes) {
-                                val fb = mapToFb(change.position, size, vnc.frameWidth, vnc.frameHeight)
-                                if (active == null && change.pressed) {
-                                    active = change.id
-                                    vnc.setPointerAbsolute(fb.first, fb.second)
-                                    vnc.mouseButton(0, true)
-                                    change.consume()
-                                } else if (change.id == active && !change.pressed) {
-                                    vnc.setPointerAbsolute(fb.first, fb.second)
-                                    vnc.mouseButton(0, false)
-                                    active = null
-                                    change.consume()
-                                } else if (change.id == active) {
-                                    vnc.setPointerAbsolute(fb.first, fb.second)
-                                    change.consume()
-                                }
-                            }
-                        }
-                    }
-                }
-            )
-            TouchControlsOverlay(
-                input = input,
-                modifier = Modifier.fillMaxSize(),
-                keyboardVisible = keyboardVisible,
-                onKeyboardVisibleChange = onKeyboardVisibleChange
-            )
-        } else {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color.White)
-            }
-        }
-    }
-}
-
-private class VncView(context: Context, private val vnc: VncClient) : View(context) {
-    private val dest = RectF()
-
-    init {
-        vnc.onFrame = { postInvalidateOnAnimation() }
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val bmp: Bitmap = vnc.bitmap ?: return
-        if (bmp.width == 0 || bmp.height == 0) return
-        val scale = minOf(width.toFloat() / bmp.width, height.toFloat() / bmp.height)
-        val dw = bmp.width * scale
-        val dh = bmp.height * scale
-        val left = (width - dw) / 2f
-        val top = (height - dh) / 2f
-        dest.set(left, top, left + dw, top + dh)
-        canvas.drawBitmap(bmp, null, dest, null)
-    }
-}
-
-private fun mapToFb(pos: Offset, box: IntSize, fw: Int, fh: Int): Pair<Int, Int> {
-    if (fw <= 0 || fh <= 0 || box.width <= 0 || box.height <= 0) return 0 to 0
-    val scale = minOf(box.width.toFloat() / fw, box.height.toFloat() / fh)
-    val left = (box.width - fw * scale) / 2f
-    val top = (box.height - fh * scale) / 2f
-    return ((pos.x - left) / scale).toInt().coerceIn(0, fw - 1) to
-        ((pos.y - top) / scale).toInt().coerceIn(0, fh - 1)
+    WaylandGame(
+        wl = container.wlServer,
+        resolution = resolution,
+        russianKeyboard = russianKeyboard,
+        keyboardVisible = keyboardVisible,
+        onKeyboardVisibleChange = { keyboardVisible = it },
+        onExit = onExit,
+        logLines = launchState.log
+    )
 }
 
 // ---- Wayland backend ------------------------------------------------------
@@ -280,11 +181,13 @@ private fun mapToFb(pos: Offset, box: IntSize, fw: Int, fh: Int): Pair<Int, Int>
 private fun WaylandGame(
     wl: WlServer,
     resolution: String,
+    russianKeyboard: Boolean,
     keyboardVisible: Boolean,
     onKeyboardVisibleChange: (Boolean) -> Unit,
     onExit: () -> Unit,
     logLines: List<String>
 ) {
+    val s = LocalStrings.current
     var window by remember { mutableStateOf(wl.window) }
     var stuck by remember { mutableStateOf(false) }
     val input = remember(wl) { WlInputTarget(wl) }
@@ -387,7 +290,8 @@ private fun WaylandGame(
             input = input,
             modifier = Modifier.fillMaxSize(),
             keyboardVisible = keyboardVisible,
-            onKeyboardVisibleChange = onKeyboardVisibleChange
+            onKeyboardVisibleChange = onKeyboardVisibleChange,
+            russianKeyboardEnabled = russianKeyboard
         )
 
         if (stuck && window == null) {
@@ -400,7 +304,7 @@ private fun WaylandGame(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        "Клиент не открыл окно (вечная загрузка)",
+                        s[Key.GAME_STUCK_TITLE],
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
@@ -412,7 +316,7 @@ private fun WaylandGame(
                         fontSize = 11.sp
                     )
                     Spacer(Modifier.height(14.dp))
-                    TextButton(onClick = onExit) { Text("Закрыть") }
+                    TextButton(onClick = onExit) { Text(s[Key.GAME_CLOSE]) }
                 }
             }
         }

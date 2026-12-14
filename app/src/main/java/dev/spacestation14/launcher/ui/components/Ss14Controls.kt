@@ -122,20 +122,25 @@ fun Ss14Button(
 fun Ss14ConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    title: String = "Подтверждение",
-    message: String = "Вы уверены?",
-    confirmText: String = "Да",
-    dismissText: String = "Отмена"
+    title: String? = null,
+    message: String? = null,
+    confirmText: String? = null,
+    dismissText: String? = null
 ) {
+    val s = dev.spacestation14.launcher.i18n.LocalStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(message) },
+        title = { Text(title ?: s[dev.spacestation14.launcher.i18n.Key.CONFIRM_TITLE]) },
+        text = { Text(message ?: s[dev.spacestation14.launcher.i18n.Key.CONFIRM_MESSAGE]) },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text(confirmText) }
+            TextButton(onClick = onConfirm) {
+                Text(confirmText ?: s[dev.spacestation14.launcher.i18n.Key.YES])
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(dismissText) }
+            TextButton(onClick = onDismiss) {
+                Text(dismissText ?: s[dev.spacestation14.launcher.i18n.Key.CANCEL])
+            }
         }
     )
 }

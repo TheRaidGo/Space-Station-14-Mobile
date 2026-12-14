@@ -41,6 +41,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.spacestation14.launcher.R
 import dev.spacestation14.launcher.di.AppContainer
+import dev.spacestation14.launcher.i18n.Key
+import dev.spacestation14.launcher.i18n.LocalStrings
+import dev.spacestation14.launcher.i18n.Strings
 import dev.spacestation14.launcher.ui.components.Ss14Button
 import dev.spacestation14.launcher.ui.components.Ss14ConfirmDialog
 import dev.spacestation14.launcher.ui.components.Ss14GoldLine
@@ -57,16 +60,17 @@ import dev.spacestation14.launcher.ui.screens.SettingsScreen
 import dev.spacestation14.launcher.ui.game.GameActivity
 import dev.spacestation14.launcher.ui.theme.Ss14Colors
 
-private val tabs = listOf(
-    Ss14Tab("home", "Главная"),
-    Ss14Tab("servers", "Серверы"),
-    Ss14Tab("news", "Новости"),
-    Ss14Tab("linux", "Linux"),
-    Ss14Tab("settings", "Опции")
+private fun tabs(s: Strings) = listOf(
+    Ss14Tab("home", s[Key.TAB_HOME]),
+    Ss14Tab("servers", s[Key.TAB_SERVERS]),
+    Ss14Tab("news", s[Key.TAB_NEWS]),
+    Ss14Tab("linux", s[Key.TAB_LINUX]),
+    Ss14Tab("settings", s[Key.TAB_SETTINGS])
 )
 
 @Composable
 fun LauncherApp(container: AppContainer) {
+    val s = LocalStrings.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -162,7 +166,7 @@ fun LauncherApp(container: AppContainer) {
             }
 
             Ss14TabBar(
-                tabs = tabs,
+                tabs = tabs(s),
                 isSelected = { route ->
                     currentRoute == route ||
                         (route == "servers" && currentRoute?.startsWith("server/") == true)
@@ -177,6 +181,7 @@ fun LauncherApp(container: AppContainer) {
 
 @Composable
 private fun AppHeader(accountName: String?, onAccount: () -> Unit) {
+    val s = LocalStrings.current
     val context = LocalContext.current
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -215,7 +220,7 @@ private fun AppHeader(accountName: String?, onAccount: () -> Unit) {
                     content = {
                         Image(
                             painter = painterResource(R.drawable.ic_web),
-                            contentDescription = "Сайт",
+                            contentDescription = s[Key.SETTINGS_WEBSITE],
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -223,7 +228,7 @@ private fun AppHeader(accountName: String?, onAccount: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             Ss14Button(
-                text = accountName?.take(8) ?: "Войти",
+                text = accountName?.take(8) ?: s[Key.LOGIN],
                 onClick = onAccount,
                 modifier = Modifier.fillMaxWidth(),
                 fontSize = 12,
@@ -234,7 +239,7 @@ private fun AppHeader(accountName: String?, onAccount: () -> Unit) {
 
     pending?.let { action ->
         Ss14ConfirmDialog(
-            message = "Вы уверены?",
+            message = s[Key.CONFIRM_MESSAGE],
             onConfirm = {
                 action()
                 pending = null

@@ -44,7 +44,6 @@ class LinuxEnvironment(
     private val prootLoader: String
         get() = File(context.applicationInfo.nativeLibraryDir, "libproot-loader.so").absolutePath
 
-    @Volatile private var vncProcess: Process? = null
     @Volatile private var gameProcess: Process? = null
     @Volatile private var activeContentCall: okhttp3.Call? = null
     @Volatile var cancelRequested: Boolean = false
@@ -66,8 +65,6 @@ class LinuxEnvironment(
     fun requestCancel() {
         cancelRequested = true
         runCatching { activeContentCall?.cancel() }
-        runCatching { vncProcess?.destroyForcibly() }
-        vncProcess = null
     }
 
     fun clearContent() {
@@ -90,13 +87,13 @@ class LinuxEnvironment(
 
     suspend fun installProot(onLine: (String) -> Unit) = withContext(Dispatchers.IO) {
         prootDir.mkdirs()
-        onLine("Установка proot…")
+        onLine("Installing proot…")
         copyAsset("linux/proot", File(prootDir, "proot"))
         copyAsset("linux/libtalloc.so.2", File(prootDir, "libtalloc.so.2"))
         copyAsset("linux/libandroid-shmem.so", File(prootDir, "libandroid-shmem.so"))
         File(prootDir, "proot").setExecutable(true, false)
-        if (!prootBinary.exists()) throw IOException("Не удалось распаковать proot")
-        onLine("proot установлен: ${prootBinary.absolutePath}")
+        if (!prootBinary.exists()) throw IOException("Could not extract proot")
+        onLine("proot installed: ${prootBinary.absolutePath}")
     }
 
     suspend fun installDistro(
@@ -106,7 +103,7 @@ class LinuxEnvironment(
         onLine: (String) -> Unit
     ) = withContext(Dispatchers.IO) {
         if (!force && isRootfsInstalled() && installedDistro() == distro.name) {
-            onLine("Rootfs уже установлен (${distro.displayName})")
+            onLine("Rootfs already installed (${distro.displayName})")
             return@withContext
         }
 
@@ -114,7 +111,7 @@ class LinuxEnvironment(
         tmpDir.mkdirs()
 
         if (rootfsDir.exists()) {
-            onLine("Удаление старого rootfs…")
+            onLine("Removing old rootfs…")
             rootfsDir.deleteRecursively()
         }
         rootfsDir.mkdirs()
@@ -122,17 +119,17 @@ class LinuxEnvironment(
         val archive = File(downloadsDir, "${distro.name}.tar.gz")
         val part = File(downloadsDir, "${distro.name}.tar.gz.part")
         if (part.exists()) part.delete()
-        onLine("Скачивание ${distro.displayName} (~${distro.approxSizeMb} МБ)…")
+        onLine("Downloading ${distro.displayName} (~${distro.approxSizeMb} MB)…")
         download(distro.url, part, onProgress)
         if (archive.exists()) archive.delete()
-        if (!part.renameTo(archive)) throw IOException("Не удалось переименовать архив")
+        if (!part.renameTo(archive)) throw IOException("Could not rename archive")
 
-        onLine("Распаковка rootfs (может занять несколько минут)…")
+        onLine("Extracting rootfs (may take a few minutes)…")
         extractTarGz(archive, rootfsDir)
         archive.delete()
 
         postRootfsConfig(distro, onLine)
-        onLine("Rootfs готов.")
+        onLine("Rootfs ready.")
     }
 
     private val packagesMarker: File get() = File(rootfsDir, ".packages-installed")
@@ -140,23 +137,23 @@ class LinuxEnvironment(
     suspend fun installPackages(distro: DistroKind, onLine: (String) -> Unit) =
         withContext(Dispatchers.IO) {
             if (packagesMarker.exists()) {
-                onLine("Пакеты уже установлены — пропуск apt.")
+                onLine("Packages already installed — skipping apt.")
                 return@withContext
             }
             onLine("apt-get update…")
             val update = exec(listOf("/usr/bin/apt-get", "update", "-y"), onLine)
-            if (update != 0) onLine("Предупреждение: apt-get update завершился с кодом $update")
+            if (update != 0) onLine("Warning: apt-get update exited with code $update")
 
-            onLine("Установка пакетов (graphics/audio/x11)…")
+            onLine("Installing packages (graphics/audio/wayland)…")
             val install = exec(
                 listOf(
                     "/usr/bin/apt-get", "install", "-y", "--no-install-recommends"
                 ) + APT_PACKAGES,
                 onLine
             )
-            if (install != 0) throw IOException("apt-get install завершился с кодом $install")
+            if (install != 0) throw IOException("apt-get install exited with code $install")
             packagesMarker.writeText(distro.name)
-            onLine("Пакеты установлены.")
+            onLine("Packages installed.")
         }
 
     suspend fun configureGpu(gpu: GpuInfo, onLine: (String) -> Unit) = withContext(Dispatchers.IO) {
@@ -181,19 +178,19 @@ class LinuxEnvironment(
                 env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
                 env["MESA_GL_VERSION_OVERRIDE"] = "4.5"
                 env["MESA_GLSL_VERSION_OVERRIDE"] = "450"
-                findIcd(listOf("freedreno", "turnip"))?.let { env["VK_ICD_FILENAMES"] = it }
+                env["LIBGL_DRIVERS_PATH"] = "$GPU_MESA_PREFIX/lib/dri"
+                env["__EGL_VENDOR_LIBRARY_FILENAMES"] = GPU_EGL_JSON
+                env["VK_ICD_FILENAMES"] = TURNIP_ICD_JSON
+                env["VK_DRIVER_FILES"] = TURNIP_ICD_JSON
             }
 
             GpuDriver.PANVK_ZINK -> {
-                val panvkIcd = findIcd(listOf("panfrost", "panvk"))
-                if (panvkIcd != null) {
-                    env["GALLIUM_DRIVER"] = "zink"
-                    env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
-                    env["VK_ICD_FILENAMES"] = panvkIcd
-                } else {
-                    env["GALLIUM_DRIVER"] = "panfrost"
-                    env["MESA_LOADER_DRIVER_OVERRIDE"] = "panfrost"
-                }
+                env["GALLIUM_DRIVER"] = "zink"
+                env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+                env["LIBGL_DRIVERS_PATH"] = "$GPU_MESA_PREFIX/lib/dri"
+                env["__EGL_VENDOR_LIBRARY_FILENAMES"] = GPU_EGL_JSON
+                env["VK_ICD_FILENAMES"] = PANVK_ICD_JSON
+                env["VK_DRIVER_FILES"] = PANVK_ICD_JSON
             }
 
             GpuDriver.SOFTWARE -> {
@@ -206,29 +203,75 @@ class LinuxEnvironment(
 
     private fun rootFile(path: String): File = File(rootfsDir, path.trimStart('/'))
 
-    suspend fun ensureGpuStack(onLine: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
-        val marker = rootFile("$GPU_MESA_PREFIX/bundle.ok")
-        val icdLib = rootFile(GPU_ICD_LIB)
-        val spirvLib = rootFile(GPU_SPIRV_LIB)
-        val eglLib = rootFile(GPU_EGL_LIB)
-        val wlClient = rootFile(GPU_WAYLAND_CLIENT)
-        if (marker.exists() && icdLib.exists() && spirvLib.exists() && eglLib.exists() && wlClient.exists()) {
-            onLine("GPU-стек уже установлен.")
-            return@withContext true
+    /**
+     * Installs the driver for [gpu] plus the shared patched Mesa (Zink on wl_shm).
+     * Returns false when no hardware driver can be installed; the caller then uses llvmpipe.
+     */
+    suspend fun ensureGpuStack(gpu: GpuInfo, onLine: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        if (gpu.driver == GpuDriver.SOFTWARE) {
+            onLine("GPU: ${gpu.vendor} has no usable hardware driver; using software rendering.")
+            return@withContext false
         }
-        onLine("Установка GPU-стека (Mesa Zink + PanVK-kbase)…")
+        onLine("Installing GPU stack (${gpu.vendor}, ${gpu.driver.name}, Mesa Zink)…")
+        installProbeTools(onLine)
+        val zink = ensureZinkBundle(onLine)
+        val driver = when (gpu.driver) {
+            GpuDriver.PANVK_ZINK -> ensurePanVk(onLine)
+            GpuDriver.TURNIP_ZINK -> ensureTurnip(onLine)
+            GpuDriver.SOFTWARE -> false
+        }
+        val probe = zink && driver && probeGpu(gpu, onLine)
+        if (probe) {
+            onLine("GPU stack installed: ${gpu.vendor}, Zink.")
+            true
+        } else {
+            onLine("GPU: driver probe failed; using software rendering.")
+            false
+        }
+    }
+
+    private suspend fun installProbeTools(onLine: (String) -> Unit) {
         runCatching {
-            icdLib.parentFile?.mkdirs()
-            copyAsset("mesa/libvulkan_panfrost.so", icdLib)
-            copyAsset("mesa/libSPIRV-Tools.so", spirvLib)
+            exec(
+                listOf(
+                    "/bin/sh", "-lc",
+                    "command -v eglinfo >/dev/null 2>&1 && command -v vulkaninfo >/dev/null 2>&1 || " +
+                        "PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive " +
+                        "apt-get install -y --no-install-recommends mesa-utils vulkan-tools"
+                ),
+                onLine
+            )
+        }
+    }
+
+    private suspend fun probeGpu(gpu: GpuInfo, onLine: (String) -> Unit): Boolean {
+        val env = gpuEnv(gpu).toMutableMap()
+        env["LD_LIBRARY_PATH"] = "$GPU_MESA_PREFIX/lib:/usr/local/lib64"
+        val code = exec(
+            listOf(
+                "/bin/sh", "-c",
+                "unset LIBGL_ALWAYS_SOFTWARE; command -v eglinfo >/dev/null || exit 127; " +
+                    "eglinfo -B -p surfaceless 2>/dev/null | grep -q 'renderer: zink'"
+            ),
+            onLine,
+            env,
+            fakeRoot = false
+        )
+        if (code != 0) onLine("GPU: eglinfo did not see Zink (code $code).")
+        return code == 0
+    }
+
+    private suspend fun ensureZinkBundle(onLine: (String) -> Unit): Boolean {
+        val marker = rootFile(ZINK_MARKER)
+        val eglLib = rootFile(GPU_EGL_LIB)
+        val gallium = rootFile("$GPU_MESA_PREFIX/lib/libgallium-26.2.4.so")
+        val wlClient = rootFile(GPU_WAYLAND_CLIENT)
+        if (marker.exists() && eglLib.exists() && gallium.exists() && wlClient.exists()) return true
+
+        runCatching {
             copyAsset("mesa/libwayland-client.so.0", wlClient)
             copyAsset("mesa/libwayland-cursor.so.0", rootFile(GPU_WAYLAND_CURSOR))
             copyAsset("mesa/libwayland-egl.so.1", rootFile(GPU_WAYLAND_EGL))
-            icdLib.setExecutable(true, false)
-            spirvLib.setExecutable(true, false)
-
-            val icdJson = """{"file_format_version":"1.0.1","ICD":{"library_path":"$GPU_ICD_LIB","api_version":"$GPU_API_VERSION"}}"""
-            rootFile(GPU_ICD_JSON).let { it.parentFile?.mkdirs(); it.writeText(icdJson) }
             val eglJson = """{"file_format_version":"1.0.0","ICD":{"library_path":"$GPU_EGL_LIB"}}"""
             rootFile(GPU_EGL_JSON).let { it.parentFile?.mkdirs(); it.writeText(eglJson) }
 
@@ -239,17 +282,113 @@ class LinuxEnvironment(
                 onLine,
                 fakeRoot = false
             )
-            if (code != 0) onLine("GPU: распаковка Mesa завершилась с кодом $code")
-        }.onFailure { onLine("GPU: ошибка установки — ${it.message}") }
+            if (code != 0) onLine("GPU: Mesa extraction exited with code $code")
+        }.onFailure { onLine("GPU: Mesa install error — ${it.message}") }
 
-        if (icdLib.exists() && spirvLib.exists() && eglLib.exists() && wlClient.exists()) {
+        return if (eglLib.exists() && gallium.exists() && wlClient.exists()) {
             marker.writeText("ok")
-            onLine("GPU-стек установлен: PanVK ${GPU_API_VERSION}, Zink.")
             true
         } else {
-            onLine("GPU: не удалось установить драйверы, будет программный рендер.")
             false
         }
+    }
+
+    private fun ensurePanVk(onLine: (String) -> Unit): Boolean {
+        val marker = rootFile(PANVK_MARKER)
+        val lib = rootFile(GPU_PANVK_LIB)
+        val spirv = rootFile(GPU_SPIRV_LIB)
+        if (marker.exists() && lib.exists() && spirv.exists()) return true
+
+        runCatching {
+            lib.parentFile?.mkdirs()
+            copyAsset("mesa/libvulkan_panfrost.so", lib)
+            copyAsset("mesa/libSPIRV-Tools.so", spirv)
+            lib.setExecutable(true, false)
+            spirv.setExecutable(true, false)
+            writeIcd(PANVK_ICD_JSON, GPU_PANVK_LIB, GPU_API_VERSION)
+        }.onFailure { onLine("GPU: PanVK — ${it.message}") }
+
+        return if (lib.exists() && spirv.exists()) {
+            marker.writeText("ok")
+            true
+        } else {
+            false
+        }
+    }
+
+    private suspend fun ensureTurnip(onLine: (String) -> Unit): Boolean {
+        val marker = rootFile(TURNIP_MARKER)
+        val lib = rootFile(GPU_TURNIP_LIB)
+        if (marker.exists() && lib.exists()) return true
+
+        onLine("GPU: installing Turnip (Adreno)…")
+        runCatching {
+            exec(
+                listOf(
+                    "/bin/sh", "-lc",
+                    "PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive " +
+                        "apt-get install -y --no-install-recommends libxcb-keysyms1 spirv-tools"
+                ),
+                onLine
+            )
+        }.onFailure { onLine("GPU: Turnip dependencies — ${it.message}") }
+
+        runCatching {
+            val pkg = File(tmpDir, "turnip.pkg.tar.xz")
+            download(TURNIP_URL, pkg) { _, _ -> }
+            val pkgHash = sha256(pkg)
+            if (!pkgHash.equals(TURNIP_PACKAGE_SHA, ignoreCase = true)) {
+                throw IOException("Turnip: bad package checksum ($pkgHash)")
+            }
+            val code = exec(
+                listOf(
+                    "/bin/sh", "-c",
+                    "rm -rf /tmp/turnip && mkdir -p /tmp/turnip && " +
+                        "tar -xJf /tmp/turnip.pkg.tar.xz -C /tmp/turnip usr/lib/libvulkan_freedreno.so"
+                ),
+                onLine,
+                fakeRoot = false
+            )
+            if (code != 0) throw IOException("Turnip: extraction exited with code $code")
+            val extracted = File(tmpDir, "turnip/usr/lib/libvulkan_freedreno.so")
+            if (!extracted.exists()) throw IOException("Turnip: library not found")
+            val libHash = sha256(extracted)
+            if (!libHash.equals(TURNIP_LIB_SHA, ignoreCase = true)) {
+                throw IOException("Turnip: bad library checksum ($libHash)")
+            }
+            lib.parentFile?.mkdirs()
+            extracted.copyTo(lib, overwrite = true)
+            lib.setExecutable(true, false)
+            writeIcd(TURNIP_ICD_JSON, GPU_TURNIP_LIB, TURNIP_API_VERSION)
+            pkg.delete()
+            File(tmpDir, "turnip").deleteRecursively()
+            File(tmpDir, "turnip.pkg.tar.xz").delete()
+        }.onFailure { onLine("GPU: Turnip — ${it.message}") }
+
+        return if (lib.exists()) {
+            marker.writeText("ok")
+            true
+        } else {
+            false
+        }
+    }
+
+    private fun writeIcd(path: String, libraryPath: String, apiVersion: String) {
+        val json = """{"file_format_version":"1.0.1","ICD":{"library_path":"$libraryPath","api_version":"$apiVersion"}}"""
+        rootFile(path).let { it.parentFile?.mkdirs(); it.writeText(json) }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     /** Host-side path of the PCM FIFO that the guest PulseAudio pipe-sink writes to. */
@@ -279,7 +418,7 @@ class LinuxEnvironment(
         pulseStarted = true
         audioScope.launch {
             if (!rootFile("/usr/bin/pulseaudio").exists()) {
-                onLine("Аудио: установка PulseAudio…")
+                onLine("Audio: installing PulseAudio…")
                 runCatching {
                     exec(
                         listOf(
@@ -319,7 +458,6 @@ class LinuxEnvironment(
 
     suspend fun launch(
         commandLine: String,
-        display: String,
         connectUri: String,
         onLine: (String) -> Unit,
         authToken: String? = null,
@@ -327,18 +465,11 @@ class LinuxEnvironment(
         authServer: String? = null,
         authUserId: String? = null,
         username: String? = null,
-        resolution: String = "960x540",
-        wayland: Boolean = false,
         gpuAccel: Boolean = false,
+        gpuDriver: GpuDriver = GpuDriver.SOFTWARE,
         audio: Boolean = false
     ): Int = withContext(Dispatchers.IO) {
-        val prelude = if (wayland) {
-            "mkdir -p /tmp/xdg; chmod 700 /tmp/xdg; "
-        } else {
-            "mkdir -p /tmp/.X11-unix; " +
-                "pkill -x x11vnc >/dev/null 2>&1; pkill -x Xvfb >/dev/null 2>&1; sleep 0.5; " +
-                "(Xvfb $display -screen 0 ${resolution}x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &); sleep 1; "
-        }
+        val prelude = "mkdir -p /tmp/xdg; chmod 700 /tmp/xdg; "
         var command = prelude + commandLine.replace("{connect}", shQuote(connectUri))
         username?.takeIf { it.isNotBlank() }?.let { command += " --username ${shQuote(it)}" }
         val extra = mutableMapOf<String, String>()
@@ -347,22 +478,24 @@ class LinuxEnvironment(
         extra["SDL_AUDIODRIVER"] = "dummy"
         extra["ALSOFT_DRIVERS"] = if (audio) "pulse" else "null"
         if (audio) extra["PULSE_SERVER"] = "unix:/tmp/xdg/pulse/native"
-        if (wayland) {
-            extra["XDG_RUNTIME_DIR"] = "/tmp/xdg"
-            extra["WAYLAND_DISPLAY"] = "wayland-0"
-            extra["SDL_VIDEODRIVER"] = "wayland"
-        } else {
-            extra["DISPLAY"] = display
-        }
-        if (wayland && gpuAccel) {
+        extra["XDG_RUNTIME_DIR"] = "/tmp/xdg"
+        extra["XDG_SESSION_TYPE"] = "wayland"
+        extra["WAYLAND_DISPLAY"] = "wayland-0"
+        extra["SDL_VIDEODRIVER"] = "wayland"
+        if (gpuAccel) {
+            val icd = when (gpuDriver) {
+                GpuDriver.TURNIP_ZINK -> TURNIP_ICD_JSON
+                GpuDriver.PANVK_ZINK -> PANVK_ICD_JSON
+                GpuDriver.SOFTWARE -> PANVK_ICD_JSON
+            }
             extra["LIBGL_ALWAYS_SOFTWARE"] = "0"
             extra["GALLIUM_DRIVER"] = "zink"
             extra["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
             extra["MESA_VK_WSI_DEBUG"] = "sw"
             extra["LIBGL_DRIVERS_PATH"] = "$GPU_MESA_PREFIX/lib/dri"
             extra["__EGL_VENDOR_LIBRARY_FILENAMES"] = GPU_EGL_JSON
-            extra["VK_ICD_FILENAMES"] = GPU_ICD_JSON
-            extra["VK_DRIVER_FILES"] = GPU_ICD_JSON
+            extra["VK_ICD_FILENAMES"] = icd
+            extra["VK_DRIVER_FILES"] = icd
             extra["LD_LIBRARY_PATH"] = "$GPU_MESA_PREFIX/lib:/usr/local/lib64"
         } else {
             extra["LIBGL_ALWAYS_SOFTWARE"] = "1"
@@ -384,8 +517,8 @@ class LinuxEnvironment(
             }
         )
 
-        onLine("Запуск: $command")
-        exec(listOf("/bin/sh", "-c", command), onLine, extra, fakeRoot = !wayland, trackGame = true)
+        onLine("Launch: $command")
+        exec(listOf("/bin/sh", "-c", command), onLine, extra, fakeRoot = false, trackGame = true)
     }
 
     suspend fun ensureKeymap(onLine: (String) -> Unit): String? = withContext(Dispatchers.IO) {
@@ -404,43 +537,6 @@ class LinuxEnvironment(
             }
         }
         out.absolutePath
-    }
-
-    suspend fun ensureVnc(display: String, onLine: (String) -> Unit) = withContext(Dispatchers.IO) {
-        if (vncProcess?.isAlive == true) {
-            onLine("x11vnc уже запущен на :5900.")
-            return@withContext
-        }
-        if (!isReady()) throw IOException("Linux-окружение не установлено")
-        val cmd = buildProotCommand(
-            listOf(
-                "/usr/bin/x11vnc", "-display", display,
-                "-rfbport", "5900", "-nopw", "-forever", "-shared",
-                "-noshm", "-no6", "-noxdamage", "-nocursor",
-                "-o", "/tmp/x11vnc.log"
-            ),
-            emptyMap(),
-            true
-        )
-        val pb = ProcessBuilder(cmd)
-        pb.redirectErrorStream(true)
-        pb.environment().apply {
-            put("LD_LIBRARY_PATH", prootDir.absolutePath)
-            put("PROOT_TMP_DIR", tmpDir.absolutePath)
-            put("PROOT_NO_SECCOMP", "1")
-            put("PROOT_LOADER", prootLoader)
-            put("TMPDIR", tmpDir.absolutePath)
-        }
-        val process = pb.start()
-        vncProcess = process
-        Thread {
-            runCatching {
-                process.inputStream.bufferedReader().forEachLine { line ->
-                    Log.i("SS14Linux", "x11vnc: $line")
-                }
-            }
-        }.apply { isDaemon = true }.start()
-        onLine("x11vnc запущен на :5900.")
     }
 
     suspend fun prepareClient(
@@ -480,57 +576,57 @@ class LinuxEnvironment(
             isValidResourceManifest(File(resources, "manifest.yml"))
 
         if (!haveContent) {
-            onLine("Очистка контента для переустановки…")
+            onLine("Clearing content for reinstall…")
             resources.deleteRecursively()
             File(rootfsDir, "root/.ss14-blobs").deleteRecursively()
         }
 
-        onLine("Синхронизация движка в /root/ss14…")
+        onLine("Syncing engine to /root/ss14…")
         engineDir.copyRecursively(clientDir, overwrite = true)
 
         val useZip = !contentUrl.isNullOrBlank()
         val useManifest = !manifestUrl.isNullOrBlank() && !manifestDownloadUrl.isNullOrBlank()
         if (haveContent) {
-            onLine("Контент уже установлен ($hash).")
+            onLine("Content already installed ($hash).")
         } else if (useZip) {
             downloadsDir.mkdirs()
             val zip = File(downloadsDir, "content.zip")
             var ok = false
             try {
-                onLine("Скачивание контента сервера (zip)…")
+                onLine("Downloading server content (zip)…")
                 download(contentUrl!!, zip, onProgress)
-                onLine("Распаковка контента…")
+                onLine("Extracting content…")
                 extractZip(zip, clientDir)
                 marker.writeText(hash)
                 ok = true
             } catch (e: Exception) {
-                if (cancelRequested) throw IOException("Отменено пользователем")
-                onLine("Zip-контент не удался: ${e.message}")
+                if (cancelRequested) throw IOException("Cancelled by user")
+                onLine("Zip content failed: ${e.message}")
             } finally {
                 runCatching { zip.delete() }
             }
             if (!ok) {
                 if (useManifest) {
-                    onLine("Пробую манифест-протокол…")
+                    onLine("Trying the manifest protocol…")
                     downloadViaManifest(resources, manifestUrl!!, manifestDownloadUrl!!, onProgress, onLine)
                     marker.writeText(hash)
                 } else {
-                    throw IOException("Не удалось скачать контент сервера")
+                    throw IOException("Could not download server content")
                 }
             }
         } else if (useManifest) {
             downloadViaManifest(resources, manifestUrl!!, manifestDownloadUrl!!, onProgress, onLine)
             marker.writeText(hash)
         } else {
-            onLine("Контент не указан — клиент загрузит его при подключении.")
+            onLine("No content URL; the client will download it on connect.")
         }
 
         // A wrong manifest.yml is what made the client abort with exit 134 and leave a black window.
         val manifest = File(resources, "manifest.yml")
         if (manifest.exists() && !isValidResourceManifest(manifest)) {
             throw IOException(
-                "Контент сервера загружен некорректно: Resources/manifest.yml не является YAML-объектом. " +
-                    "Скорее всего, сервер обновился во время загрузки — запустите ещё раз."
+                "Server content is invalid: Resources/manifest.yml is not a YAML mapping. " +
+                    "The server probably updated during the download — try again."
             )
         }
     }
@@ -560,9 +656,9 @@ class LinuxEnvironment(
             val hashToPaths = ensureBlobs(blobDir, manifestUrl, manifestDownloadUrl, onProgress, onLine)
             materializeBlobs(blobDir, resources, hashToPaths, onLine)
         } catch (e: Exception) {
-            if (cancelRequested) throw IOException("Отменено пользователем")
-            onLine("Не удалось скачать контент: ${e.message}")
-            throw IOException("Не удалось скачать контент сервера: ${e.message}")
+            if (cancelRequested) throw IOException("Cancelled by user")
+            onLine("Could not download content: ${e.message}")
+            throw IOException("Could not download server content: ${e.message}")
         }
     }
 
@@ -573,14 +669,14 @@ class LinuxEnvironment(
         onProgress: (Long, Long) -> Unit,
         onLine: (String) -> Unit
     ): Map<String, List<String>> = withContext(Dispatchers.IO) {
-        onLine("Загрузка манифеста контента…")
+        onLine("Downloading content manifest…")
         val manifestText = contentHttp.newCall(Request.Builder().url(manifestUrl).build()).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} при скачивании манифеста")
-            resp.body?.string() ?: throw IOException("Пустой манифест контента")
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading manifest")
+            resp.body?.string() ?: throw IOException("Empty content manifest")
         }
         val lines = manifestText.lineSequence().toList()
         if (lines.firstOrNull()?.trim() != "Robust Content Manifest 1")
-            throw IOException("Неизвестный формат манифеста контента")
+            throw IOException("Unknown content manifest format")
 
         // The download protocol's index is the line position in the full manifest after the header —
         // .pdb lines included. Dropping .pdb before numbering shifts every later index, so the
@@ -596,7 +692,7 @@ class LinuxEnvironment(
                 entries.add(ManifestEntry(index, hash, path))
             }
         }
-        if (entries.isEmpty()) throw IOException("Манифест контента пуст")
+        if (entries.isEmpty()) throw IOException("Content manifest is empty")
 
         val hashToPaths = LinkedHashMap<String, MutableList<String>>()
         for (entry in entries) hashToPaths.getOrPut(entry.hash) { ArrayList() }.add(entry.path)
@@ -613,9 +709,9 @@ class LinuxEnvironment(
             }
         }
 
-        onLine("Файлов: ${entries.size}, блобов: ${hashToPaths.size}, не хватает: ${todoHashes.size}.")
+        onLine("Files: ${entries.size}, blobs: ${hashToPaths.size}, missing: ${todoHashes.size}.")
         if (todoHashes.isEmpty()) {
-            onLine("Все блобы уже на диске — скачивание не нужно.")
+            onLine("All blobs are already on disk — no download needed.")
         } else {
             downloadMissingBlobs(blobDir, manifestDownloadUrl, todoHashes, todoIndices, onProgress, onLine)
         }
@@ -647,16 +743,16 @@ class LinuxEnvironment(
         activeContentCall = call
         try {
             call.execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} при скачивании контента")
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading content")
                 if (resp.header("Content-Encoding")?.contains("zstd") == true)
-                    throw IOException("Неожиданное потоковое zstd-сжатие ответа")
+                    throw IOException("Unexpected streaming zstd response")
                 val data = DataInputStream(BufferedInputStream(resp.body?.byteStream()!!, 1 shl 20))
                 val flags = data.readIntLe()
                 val preCompressed = (flags and 1) != 0
-                onLine("Протокол контента: flags=$flags preCompressed=$preCompressed")
+                onLine("Content protocol: flags=$flags preCompressed=$preCompressed")
 
                 for (k in todoHashes.indices) {
-                    if (cancelRequested) throw IOException("Отменено пользователем")
+                    if (cancelRequested) throw IOException("Cancelled by user")
                     val hash = todoHashes[k]
                     val length = data.readIntLe().toLong()
                     val compLen = if (preCompressed) data.readIntLe().toLong() else 0L
@@ -672,20 +768,20 @@ class LinuxEnvironment(
                     totalBytes += length
                     if (k % 128 == 0 || k == todoHashes.size - 1) {
                         onProgress(totalBytes, 0L)
-                        if (k % 512 == 0) onLine("Скачано: ${k + 1}/${todoHashes.size}, ${totalBytes / (1024 * 1024)} МБ")
+                        if (k % 512 == 0) onLine("Downloaded: ${k + 1}/${todoHashes.size}, ${totalBytes / (1024 * 1024)} MB")
                     }
                 }
             }
         } finally {
             if (activeContentCall === call) activeContentCall = null
         }
-        onLine("Скачивание завершено: ~${totalBytes / (1024 * 1024)} МБ.")
+        onLine("Download complete: ~${totalBytes / (1024 * 1024)} MB.")
     }
 
     private suspend fun decompressBlobs(blobDir: File, onLine: (String) -> Unit) = withContext(Dispatchers.IO) {
         val zstCount = blobDir.listFiles { f -> f.name.endsWith(".zst") }?.size ?: 0
         if (zstCount == 0) return@withContext
-        onLine("Распаковка $zstCount блобов (zstd, параллельно)…")
+        onLine("Extracting $zstCount blobs (zstd, parallel)…")
         val code = exec(
             listOf(
                 "/bin/sh", "-c",
@@ -694,7 +790,7 @@ class LinuxEnvironment(
             ),
             onLine
         )
-        if (code != 0) throw IOException("zstd завершился с кодом $code")
+        if (code != 0) throw IOException("zstd exited with code $code")
     }
 
     private fun materializeBlobs(
@@ -704,11 +800,11 @@ class LinuxEnvironment(
         onLine: (String) -> Unit
     ) {
         val total = hashToPaths.values.sumOf { it.size }
-        onLine("Материализация $total файлов из кэша…")
+        onLine("Materializing $total files from cache…")
         var done = 0
         for ((hash, paths) in hashToPaths) {
             val blob = File(blobDir, hash)
-            if (!blob.exists()) throw IOException("Нет блоба $hash")
+            if (!blob.exists()) throw IOException("Missing blob $hash")
             for (p in paths) {
                 val target = safeChild(resources, p)
                 if (target.exists() && target.length() == blob.length()) {
@@ -724,7 +820,7 @@ class LinuxEnvironment(
                 }
                 done++
             }
-            if (done / 2000 != (done - paths.size) / 2000) onLine("Материализация: $done/$total")
+            if (done / 2000 != (done - paths.size) / 2000) onLine("Materializing: $done/$total")
         }
     }
 
@@ -737,7 +833,7 @@ class LinuxEnvironment(
         while (remaining > 0) {
             val toRead = minOf(remaining, buf.size.toLong()).toInt()
             val n = input.read(buf, 0, toRead)
-            if (n < 0) throw IOException("Неожиданный конец потока контента")
+            if (n < 0) throw IOException("Unexpected end of content stream")
             output.write(buf, 0, n)
             remaining -= n
         }
@@ -749,7 +845,7 @@ class LinuxEnvironment(
         val rootPath = root.canonicalFile.path + File.separator
         val outCanonical = out.canonicalFile
         if (!outCanonical.path.startsWith(rootPath)) {
-            throw IOException("Небезопасный путь контента: $relative")
+            throw IOException("Unsafe content path: $relative")
         }
         return outCanonical
     }
@@ -780,10 +876,10 @@ class LinuxEnvironment(
     private suspend fun ensureSdl3(onLine: (String) -> Unit) = withContext(Dispatchers.IO) {
         val so = File(rootfsDir, "usr/lib/aarch64-linux-gnu/libSDL3.so.0")
         if (so.exists()) {
-            onLine("SDL3 уже установлен.")
+            onLine("SDL3 is already installed.")
             return@withContext
         }
-        onLine("Установка зависимостей SDL3…")
+        onLine("Installing SDL3 dependencies…")
         exec(
             listOf(
                 "/bin/sh", "-lc",
@@ -795,7 +891,7 @@ class LinuxEnvironment(
             ),
             onLine
         )
-        onLine("Скачивание SDL3 (libSDL3)…")
+        onLine("Downloading SDL3 (libSDL3)…")
         val debUrl =
             "https://deb.debian.org/debian/pool/main/libs/libsdl3/libsdl3-0_3.2.10+ds-1_arm64.deb"
         val code = exec(
@@ -807,25 +903,25 @@ class LinuxEnvironment(
             onLine
         )
         if (code != 0 || !so.exists()) {
-            throw IOException("Не удалось установить SDL3 (код $code)")
+            throw IOException("Could not install SDL3 (code $code)")
         }
-        onLine("SDL3 установлен.")
+        onLine("SDL3 installed.")
     }
 
     private suspend fun ensureDotnet(onLine: (String) -> Unit) = withContext(Dispatchers.IO) {
         if (File(rootfsDir, "opt/dotnet/dotnet").exists()) {
-            onLine(".NET runtime уже установлен.")
+            onLine(".NET runtime is already installed.")
             return@withContext
         }
-        onLine("Установка .NET runtime (linux-arm64)…")
+        onLine("Installing .NET runtime (linux-arm64)…")
         val script = "mkdir -p /opt/dotnet && " +
             "curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh && " +
             "bash /tmp/dotnet-install.sh --channel 10.0 --runtime dotnet --install-dir /opt/dotnet"
         val code = exec(listOf("/bin/sh", "-lc", script), onLine)
         if (code != 0 || !File(rootfsDir, "opt/dotnet/dotnet").exists()) {
-            throw IOException(".NET runtime не установлен (код $code)")
+            throw IOException(".NET runtime was not installed (code $code)")
         }
-        onLine(".NET runtime установлен.")
+        onLine(".NET runtime installed.")
     }
 
     private fun extractZip(archive: File, target: File) {
@@ -838,7 +934,7 @@ class LinuxEnvironment(
                     val outFile = File(target, name)
                     val safe = outFile.canonicalPath.startsWith(canonicalTarget.path + File.separator) ||
                         outFile.canonicalFile == canonicalTarget
-                    if (!safe) throw IOException("Заблокирован путь вне target: ${entry.name}")
+                    if (!safe) throw IOException("Blocked path outside target: ${entry.name}")
                     if (entry.isDirectory) {
                         outFile.mkdirs()
                     } else {
@@ -859,7 +955,7 @@ class LinuxEnvironment(
         fakeRoot: Boolean = true,
         trackGame: Boolean = false
     ): Int = withContext(Dispatchers.IO) {
-        if (!isReady()) throw IOException("Linux-окружение не установлено")
+        if (!isReady()) throw IOException("Linux environment is not installed")
         baseDir.mkdirs()
         tmpDir.mkdirs()
 
@@ -936,8 +1032,8 @@ class LinuxEnvironment(
     ) {
         val request = Request.Builder().url(url).build()
         http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} при скачивании $url")
-            val body = response.body ?: throw IOException("Пустой ответ при скачивании $url")
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code} downloading $url")
+            val body = response.body ?: throw IOException("Empty response downloading $url")
             val total = body.contentLength()
 
             FileOutputStream(destination).use { output ->
@@ -1015,7 +1111,7 @@ class LinuxEnvironment(
                 val canonical = destination.canonicalFile
                 val rootPath = rootCanonical.path + File.separator
                 if (!canonical.path.startsWith(rootPath) && canonical != rootCanonical) {
-                    throw IOException("Заблокирован путь вне rootfs: ${entry.name}")
+                    throw IOException("Blocked path outside rootfs: ${entry.name}")
                 }
                 destination.parentFile?.mkdirs()
                 FileOutputStream(destination).use { output -> tar.copyTo(output) }
@@ -1054,16 +1150,7 @@ class LinuxEnvironment(
         }
         File(rootfsDir, ".distro").writeText(distro.name)
         File(rootfsDir, ".distro-installed").writeText(distro.displayName)
-        onLine("DNS настроен: /etc/resolv.conf")
-    }
-
-    private fun findIcd(patterns: List<String>): String? {
-        val dir = File(rootfsDir, "usr/share/vulkan/icd.d")
-        if (!dir.isDirectory) return null
-        val match = dir.listFiles()?.firstOrNull { file ->
-            patterns.any { file.name.contains(it, ignoreCase = true) }
-        } ?: return null
-        return "/usr/share/vulkan/icd.d/${match.name}"
+        onLine("DNS configured: /etc/resolv.conf")
     }
 
     private fun copyAsset(assetPath: String, destination: File) {
@@ -1080,14 +1167,29 @@ class LinuxEnvironment(
 
     companion object {
         const val GPU_MESA_PREFIX = "/usr/local/omalauncher-mesa"
-        const val GPU_ICD_LIB = "/usr/local/lib64/libvulkan_panfrost.so"
-        const val GPU_SPIRV_LIB = "/usr/local/lib64/libSPIRV-Tools.so"
-        const val GPU_ICD_JSON = "/usr/local/share/vulkan/icd.d/panfrost_icd.aarch64.json"
-        const val GPU_EGL_JSON = "/usr/local/share/glvnd/egl_vendor.d/50_mesa.json"
         const val GPU_EGL_LIB = "$GPU_MESA_PREFIX/lib/libEGL_mesa.so"
+        const val GPU_EGL_JSON = "/usr/local/share/glvnd/egl_vendor.d/50_mesa.json"
         const val GPU_WAYLAND_CLIENT = "/usr/local/lib64/libwayland-client.so.0"
         const val GPU_WAYLAND_CURSOR = "/usr/local/lib64/libwayland-cursor.so.0"
         const val GPU_WAYLAND_EGL = "/usr/local/lib64/libwayland-egl.so.1"
+
+        const val GPU_PANVK_LIB = "/usr/local/lib64/libvulkan_panfrost.so"
+        const val PANVK_ICD_JSON = "/usr/local/share/vulkan/icd.d/panfrost_icd.aarch64.json"
         const val GPU_API_VERSION = "1.4.363"
+
+        const val GPU_TURNIP_LIB = "/usr/local/lib64/libvulkan_freedreno.so"
+        const val TURNIP_ICD_JSON = "/usr/local/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+        const val TURNIP_API_VERSION = "1.4.359"
+        const val TURNIP_URL =
+            "https://github.com/lfdevs/mesa-for-android-container/releases/download/" +
+                "turnip-26.3.0-devel-20260824/vulkan-freedreno-1-26.3.0-1-aarch64.pkg.tar.xz"
+        const val TURNIP_PACKAGE_SHA = "9824514d7180402d936f83f4ad422f338b7df31ff2804eab8a0badb13ee44a77"
+        const val TURNIP_LIB_SHA = "d7e22a8be00e94482a0bfc7b769f4c7c9b03573532f3257c42242d1502e9f69f"
+
+        const val GPU_SPIRV_LIB = "/usr/local/lib64/libSPIRV-Tools.so"
+
+        const val ZINK_MARKER = "$GPU_MESA_PREFIX/zink.ok"
+        const val PANVK_MARKER = "$GPU_MESA_PREFIX/panvk.ok"
+        const val TURNIP_MARKER = "$GPU_MESA_PREFIX/turnip.ok"
     }
 }

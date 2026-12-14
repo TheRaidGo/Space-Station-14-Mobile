@@ -18,10 +18,8 @@ SS14 внутри телефона:
 3. Скачивает сборку движка RobustToolbox `linux-arm64` под версию сервера и
    контент сервера (zip или manifest-протокол).
 4. Запускает `Robust.Client.dll` через `proot` в rootfs.
-5. Показывает окно клиента двумя способами:
-   - **Wayland** — собственный in-process композитор на Kotlin (`wl/`), клиент
-     рисует в `wl_shm`, композитор блитит пиксели в `SurfaceView`;
-   - **VNC** — Xvfb + x11vnc внутри rootfs, снаружи мини-клиент RFB.
+5. Показывает окно клиента через собственный in-process Wayland-композитор
+   (`wl/`): клиент рисует в `wl_shm`, композитор блитит пиксели в `SurfaceView`.
 6. Сверху — сенсорное управление (виртуальный стик, кнопки, чат).
 
 UI-часть (сервер-браузер, новости, аккаунт, настройки) — обычный Compose,
@@ -69,11 +67,12 @@ app/src/main/java/dev/spacestation14/launcher/
 │   └── WaylandOutput.kt      # внутреннее разрешение из настройки WxH
 │
 ├── audio/AudioBridge.kt      # PulseAudio pipe-sink -> Android AudioTrack
+├── i18n/Strings.kt           # EN/RU строки + выбор языка (LocalStrings/I18n)
 │
 └── ui/
     ├── LauncherApp.kt        # nav + bottom bar + открытие GameActivity
     ├── screens/              # Servers, ServerDetail, Home, News, Account, Settings, Linux
-    ├── game/                 # GameActivity, TouchControls, VncClient, WlInput, GameInput
+    ├── game/                 # GameActivity, TouchControls, WlInput, GameInput
     └── components/           # Common, LaunchOverlay, Ss14Controls
 ```
 
@@ -110,7 +109,7 @@ app/src/main/cpp/             # нативный мост Wayland -> Android
   через `setLaunchCommand` (используется для отладки/повторов).
 - `{connect}` подставляется в `launch()` как `shQuote(connectUri)`.
 - После старта процесса ждём `delay(2500)` и только потом `_gameStarted` → UI
-  открывает `GameActivity`. VNC дополнительно поднимает `x11vnc`.
+  открывает `GameActivity` (единственный display-бэкенд — Wayland).
 - Когда процесс клиента завершается: `gameActive=false`, закрывается GameActivity,
   возвращается лаунчер, при необходимости стартует следующий сервер.
 - Смена сервера на лету: `killGame()` → в `finally` пайплайна берётся
@@ -149,7 +148,7 @@ proot --link2symlink [-0] -r <rootfs> \
 ```
 
 - `-0` (fake root) включён для установки/подготовки, **выключен для запуска игры**
-  в Wayland-режиме (`fakeRoot = !wayland`).
+  для запуска игры (`fakeRoot = false`).
 - Переменные proot на хосте: `LD_LIBRARY_PATH=prootDir`, `PROOT_TMP_DIR`,
   `PROOT_NO_SECCOMP=1`, `PROOT_LOADER=libproot-loader.so`, `TMPDIR`.
 - `exec()` читает stdout+stderr процесса и отдаёт построчно в лог оверлея и
@@ -302,13 +301,18 @@ SDL3 client ──unix socket──> WaylandServer (Kotlin, threads)
 ## 8. Настройки (DataStore)
 
 `AppSettings`: `hubUrl`, `platform`, `gameUrl`, `controlsEnabled`,
-`launchCommand`, `favoriteServers`, `resolution`, `displayBackend`
-(`vnc` | `wayland`), `gpuAcceleration`.
+`launchCommand`, `favoriteServers`, `resolution`, `gpuAcceleration`,
+`language` (`system` | `en` | `ru`), `russianKeyboard`.
+
+Язык: `system` → английский, если локаль телефона не русская; на русской —
+русский. Переключатель — Settings → Language. `LocalStrings` для Compose,
+`I18n.current` для не-Compose кода (LaunchController, ViewModel).
 
 Ключи: `launcher_settings.preferences_pb`. Токен — отдельно
 `launcher_auth.preferences_pb`.
 
-Autolaunch для тестов: intent-extras `autolaunch`, `autotitle`, `backend`.
+Autolaunch для тестов: intent-extras `autolaunch`, `autotitle` (display-бэкенд
+больше не выбирается — только Wayland).
 
 ---
 
@@ -371,7 +375,8 @@ adb shell am start -n dev.spacestation14.launcher/.MainActivity \
    тем, что получает `wl.resize`; иначе клиент и композитор разойдутся по размеру.
 9. Не трогай `BufferDamage` без понимания тройной буферизации Android — иначе
    вернутся артефакты/старые кадры.
-10. `fakeRoot` для запуска игры в Wayland — `false`; для установки — `true`.
+10. `fakeRoot` для запуска игры — `false` (и установка, и запуск идут без
+    фейкового root); X11/VNC удалены, единственный бэкенд — Wayland.
 11. `gameStarted` — одноразовое событие. После открытия `GameActivity` обязательно
     вызывай `LaunchController.consumeGameStarted()`, иначе при возврате лаунчера
     `LaunchedEffect` сработает снова и откроет **второе такое же окно**.

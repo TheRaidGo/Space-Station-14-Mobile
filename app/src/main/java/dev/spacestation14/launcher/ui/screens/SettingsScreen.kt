@@ -45,6 +45,8 @@ import dev.spacestation14.launcher.BuildConfig
 import dev.spacestation14.launcher.Config
 import dev.spacestation14.launcher.data.local.AppSettings
 import dev.spacestation14.launcher.di.AppContainer
+import dev.spacestation14.launcher.i18n.Key
+import dev.spacestation14.launcher.i18n.LocalStrings
 import dev.spacestation14.launcher.ui.components.ScreenHeader
 import dev.spacestation14.launcher.ui.components.SectionTitle
 import dev.spacestation14.launcher.ui.factoryOf
@@ -92,6 +94,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settingsStore.setControlsEnabled(enabled) }
     }
 
+    fun setRussianKeyboard(enabled: Boolean) {
+        viewModelScope.launch { container.settingsStore.setRussianKeyboard(enabled) }
+    }
+
     fun clearAll() {
         viewModelScope.launch {
             container.linuxEnvironment.clearContent()
@@ -115,12 +121,12 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settingsStore.setResolution(resolution) }
     }
 
-    fun setDisplayBackend(backend: String) {
-        viewModelScope.launch { container.settingsStore.setDisplayBackend(backend) }
-    }
-
     fun setGpuAcceleration(enabled: Boolean) {
         viewModelScope.launch { container.settingsStore.setGpuAcceleration(enabled) }
+    }
+
+    fun setLanguage(language: String) {
+        viewModelScope.launch { container.settingsStore.setLanguage(language) }
     }
 }
 
@@ -128,6 +134,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 @Composable
 fun SettingsScreen(container: AppContainer) {
     val viewModel: SettingsViewModel = viewModel(factory = factoryOf { SettingsViewModel(container) })
+    val s = LocalStrings.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -135,7 +142,7 @@ fun SettingsScreen(container: AppContainer) {
     var gameUrl by remember(state.settings.gameUrl) { mutableStateOf(state.settings.gameUrl) }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(title = "Settings")
+        ScreenHeader(title = s[Key.SETTINGS_TITLE])
 
         Column(
             modifier = Modifier
@@ -143,9 +150,36 @@ fun SettingsScreen(container: AppContainer) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
-            SectionTitle("Server hub")
+            SectionTitle(s[Key.SETTINGS_LANGUAGE])
             Text(
-                "Hub API used to fetch the public server list.",
+                s[Key.SETTINGS_LANGUAGE_SYSTEM_DESC],
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "system" to s[Key.SETTINGS_LANGUAGE_SYSTEM],
+                    "en" to "English",
+                    "ru" to "Русский"
+                ).forEach { (value, label) ->
+                    FilterChip(
+                        selected = state.settings.language == value,
+                        onClick = { viewModel.setLanguage(value) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider()
+
+            SectionTitle(s[Key.SETTINGS_SERVER_HUB])
+            Text(
+                s[Key.SETTINGS_SERVER_HUB_DESC],
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -155,26 +189,26 @@ fun SettingsScreen(container: AppContainer) {
                 onValueChange = { hubUrl = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("Hub URL") }
+                label = { Text(s[Key.SETTINGS_HUB_URL]) }
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { viewModel.setHubUrl(hubUrl) },
                     enabled = hubUrl.trim() != state.settings.hubUrl && hubUrl.isNotBlank()
                 ) {
-                    Text("Save")
+                    Text(s[Key.SAVE])
                 }
                 TextButton(onClick = { hubUrl = Config.HUB_URL }) {
-                    Text("Reset to default")
+                    Text(s[Key.RESET_DEFAULT])
                 }
             }
 
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
-            SectionTitle("Download platform")
+            SectionTitle(s[Key.SETTINGS_DOWNLOAD_PLATFORM])
             Text(
-                "Preferred runtime identifier when installing game builds. Auto picks the best available build.",
+                s[Key.SETTINGS_DOWNLOAD_PLATFORM_DESC],
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -186,7 +220,7 @@ fun SettingsScreen(container: AppContainer) {
                 FilterChip(
                     selected = state.settings.platform == null,
                     onClick = { viewModel.setPlatform(null) },
-                    label = { Text("Auto") }
+                    label = { Text(s[Key.SETTINGS_AUTO]) }
                 )
                 Config.preferredPlatforms.forEach { platform ->
                     FilterChip(
@@ -200,9 +234,9 @@ fun SettingsScreen(container: AppContainer) {
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
-            SectionTitle("Resolution")
+            SectionTitle(s[Key.SETTINGS_RESOLUTION])
             Text(
-                "Рендер игры и стрим в этом разрешении. Ниже — быстрее.",
+                s[Key.SETTINGS_RESOLUTION_DESC],
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -223,35 +257,15 @@ fun SettingsScreen(container: AppContainer) {
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
-            SectionTitle("Game display")
-            Text(
-                "VNC — стабильно (софт-рендер, стрим пикселей). Wayland — экспериментально (нативный композитор).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("vnc" to "VNC", "wayland" to "Wayland").forEach { (value, label) ->
-                    FilterChip(
-                        selected = state.settings.displayBackend == value,
-                        onClick = { viewModel.setDisplayBackend(value) },
-                        label = { Text(label) }
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
+            SectionTitle(s[Key.SETTINGS_GPU_TITLE])
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("GPU acceleration (Wayland)", fontWeight = FontWeight.Medium)
+                    Text(s[Key.SETTINGS_GPU_TITLE], fontWeight = FontWeight.Medium)
                     Text(
-                        "Mesa Zink через PanVK-kbase на Mali/Adreno. Сильно повышает FPS. " +
-                            "Работает только в режиме Wayland; при сбое — программный рендер.",
+                        s[Key.SETTINGS_GPU_DESC],
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -265,10 +279,9 @@ fun SettingsScreen(container: AppContainer) {
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
-            SectionTitle("Game surface")
+            SectionTitle(s[Key.SETTINGS_GAME_SURFACE])
             Text(
-                "The launcher opens this URL as a playable surface with the touch controls. " +
-                    "Use {connect} to insert the selected server's ss14:// address.",
+                s[Key.SETTINGS_GAME_SURFACE_DESC],
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -278,17 +291,17 @@ fun SettingsScreen(container: AppContainer) {
                 onValueChange = { gameUrl = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("Game URL") }
+                label = { Text(s[Key.SETTINGS_GAME_URL]) }
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { viewModel.setGameUrl(gameUrl) },
                     enabled = gameUrl.trim() != state.settings.gameUrl
                 ) {
-                    Text("Save")
+                    Text(s[Key.SAVE])
                 }
                 TextButton(onClick = { gameUrl = "" }) {
-                    Text("Clear")
+                    Text(s[Key.CLEAR])
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -297,9 +310,9 @@ fun SettingsScreen(container: AppContainer) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Touch controls", fontWeight = FontWeight.Medium)
+                    Text(s[Key.SETTINGS_TOUCH_TITLE], fontWeight = FontWeight.Medium)
                     Text(
-                        "Show the WASD joystick, look pad and action buttons while playing.",
+                        s[Key.SETTINGS_TOUCH_DESC],
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -309,14 +322,32 @@ fun SettingsScreen(container: AppContainer) {
                     onCheckedChange = { viewModel.setControlsEnabled(it) }
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(s[Key.SETTINGS_RUSSIAN_KEYBOARD], fontWeight = FontWeight.Medium)
+                    Text(
+                        s[Key.SETTINGS_RUSSIAN_KEYBOARD_DESC],
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = state.settings.russianKeyboard,
+                    onCheckedChange = { viewModel.setRussianKeyboard(it) }
+                )
+            }
 
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
-            SectionTitle("Installed engine builds")
+            SectionTitle(s[Key.SETTINGS_INSTALLED_BUILDS])
             if (state.installed.isEmpty()) {
                 Text(
-                    "No engine builds installed yet.",
+                    s[Key.SETTINGS_NO_BUILDS],
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -336,18 +367,18 @@ fun SettingsScreen(container: AppContainer) {
                     onClick = { viewModel.clearClientFiles() },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Удалить файлы клиента")
+                    Text(s[Key.SETTINGS_CLEAR_CLIENT])
                 }
                 OutlinedButton(
                     onClick = { viewModel.clearEngines() },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Удалить движки")
+                    Text(s[Key.SETTINGS_CLEAR_ENGINES])
                 }
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "Файлы клиента — скачанный контент серверов. Движки — скачанные сборки Robust.",
+                s[Key.SETTINGS_CLEAR_HINT],
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -355,22 +386,22 @@ fun SettingsScreen(container: AppContainer) {
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
-            SectionTitle("Links")
-            SettingsLink("Website", Config.WEBSITE_URL)
+            SectionTitle(s[Key.SETTINGS_LINKS])
+            SettingsLink(s[Key.SETTINGS_WEBSITE], Config.WEBSITE_URL)
             SettingsLink("Discord", Config.DISCORD_URL)
-            SettingsLink("Manage account", Config.ACCOUNT_MANAGE_URL)
+            SettingsLink(s[Key.SETTINGS_MANAGE_ACCOUNT], Config.ACCOUNT_MANAGE_URL)
 
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
-            SectionTitle("About")
+            SectionTitle(s[Key.SETTINGS_ABOUT])
             Text(
-                "Native Android launcher for Space Station 14.",
+                s[Key.SETTINGS_ABOUT_DESC],
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "Version ${BuildConfig.VERSION_NAME}",
+                s[Key.SETTINGS_VERSION].format(BuildConfig.VERSION_NAME),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

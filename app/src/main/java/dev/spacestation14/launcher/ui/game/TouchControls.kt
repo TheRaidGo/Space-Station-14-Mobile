@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +53,8 @@ fun TouchControlsOverlay(
     input: GameInputTarget,
     modifier: Modifier = Modifier,
     keyboardVisible: Boolean,
-    onKeyboardVisibleChange: (Boolean) -> Unit
+    onKeyboardVisibleChange: (Boolean) -> Unit,
+    russianKeyboardEnabled: Boolean = true
 ) {
     val pressedMove = remember { mutableSetOf<GameKey>() }
     var joyDelta by remember { mutableStateOf(Offset.Zero) }
@@ -90,6 +92,7 @@ fun TouchControlsOverlay(
         if (keyboardVisible) {
             OnScreenKeyboard(
                 input = input,
+                russianKeyboardEnabled = russianKeyboardEnabled,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -189,9 +192,20 @@ fun VirtualJoystick(modifier: Modifier = Modifier, onChange: (Float, Float) -> U
 private val RU_LONG_PRESS = mapOf('е' to 'ё', 'ь' to 'ъ')
 
 @Composable
-fun OnScreenKeyboard(input: GameInputTarget, modifier: Modifier = Modifier) {
+fun OnScreenKeyboard(
+    input: GameInputTarget,
+    russianKeyboardEnabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val s = dev.spacestation14.launcher.i18n.LocalStrings.current
     var russian by remember { mutableStateOf(false) }
     var shift by remember { mutableStateOf(false) }
+    LaunchedEffect(russianKeyboardEnabled) {
+        if (!russianKeyboardEnabled) {
+            russian = false
+            shift = false
+        }
+    }
     val rows = if (russian) {
         listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
     } else {
@@ -234,7 +248,12 @@ fun OnScreenKeyboard(input: GameInputTarget, modifier: Modifier = Modifier) {
                 KbKey(
                     label = if (russian) "RU" else "EN",
                     modifier = Modifier.weight(1.2f),
-                    onClick = { russian = !russian; shift = false }
+                    onClick = {
+                        if (russianKeyboardEnabled) {
+                            russian = !russian
+                            shift = false
+                        }
+                    }
                 )
                 KbKey(
                     label = "⇧",
@@ -243,7 +262,7 @@ fun OnScreenKeyboard(input: GameInputTarget, modifier: Modifier = Modifier) {
                     onClick = { shift = !shift }
                 )
                 KbKey(
-                    label = "пробел",
+                    label = s[dev.spacestation14.launcher.i18n.Key.TOUCH_SPACE],
                     modifier = Modifier.weight(4f),
                     onClick = { input.typeChar(' ') }
                 )

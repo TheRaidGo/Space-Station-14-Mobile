@@ -39,36 +39,7 @@ object NoOpInputTarget : GameInputTarget {
     override fun typeChar(ch: Char) = Unit
 }
 
-/** Forwards touch-overlay input to the local VNC (x11vnc) server. */
-class VncInputTarget(private val vnc: VncClient) : GameInputTarget {
-    override fun key(key: GameKey, down: Boolean) {
-        vnc.sendKey(keysym(key), down)
-    }
-
-    override fun mouseButton(button: Int, down: Boolean) {
-        vnc.mouseButton(button, down)
-    }
-
-    override fun look(deltaX: Float, deltaY: Float) {
-        vnc.movePointerBy(deltaX, deltaY)
-    }
-
-    override fun typeChar(ch: Char) {
-        val cp = ch.code
-        val keysym = if (cp <= 0xFF) cp else 0x01000000 or cp
-        vnc.sendKey(keysym, true)
-        vnc.sendKey(keysym, false)
-    }
-
-    private fun keysym(key: GameKey): Int = when (key.key) {
-        "Shift" -> 0xFFE1
-        "Tab" -> 0xFF09
-        "Escape" -> 0xFF1B
-        "Backspace" -> 0xFF08
-        "Enter" -> 0xFF0D
-        else -> if (key.key.length == 1) key.key[0].code else 0
-    }
-}
+/** Forwards touch-overlay input to the guest through the Wayland seat. */
 
 /**
  * Dispatches synthetic keyboard / mouse / pointer events into the embedded

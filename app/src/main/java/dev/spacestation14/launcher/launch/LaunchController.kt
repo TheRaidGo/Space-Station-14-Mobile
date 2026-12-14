@@ -5,6 +5,9 @@ import dev.spacestation14.launcher.data.repo.AccountRepository
 import dev.spacestation14.launcher.data.repo.ServerRepository
 import dev.spacestation14.launcher.data.model.ServerAuth
 import dev.spacestation14.launcher.Config
+import dev.spacestation14.launcher.i18n.I18n
+import dev.spacestation14.launcher.i18n.Key
+import dev.spacestation14.launcher.i18n.Strings
 import android.content.Intent
 import android.util.Log
 import dev.spacestation14.launcher.MainActivity
@@ -64,7 +67,7 @@ class LaunchController(
     private var audioBridge: dev.spacestation14.launcher.audio.AudioBridge? = null
 
     @Volatile
-    var currentTitle: String = "Игра"
+    var currentTitle: String = I18n.current[Key.TITLE_GAME]
         private set
 
     fun start(address: String, title: String? = null) {
@@ -117,7 +120,7 @@ class LaunchController(
             it.copy(
                 active = true,
                 finished = true,
-                title = "Отменено",
+                title = I18n.current[Key.TITLE_CANCELLED],
                 error = null,
                 stages = it.stages.map { s -> if (s.state == StageState.ACTIVE) s.copy(state = StageState.DONE) else s }
             )
@@ -190,13 +193,15 @@ class LaunchController(
     }
 
     private suspend fun runPipeline(address: String) {
-        _state.value = UiState(active = true, stages = defaultStages())
+        val settings = settingsStore.current()
+        I18n.setLanguage(settings.language)
+        val s = I18n.current
+        _state.value = UiState(active = true, stages = defaultStages(s))
         try {
-            setStage(0, "Получение информации о сервере")
-            val settings = settingsStore.current()
+            setStage(0, s[Key.STAGE_SERVER_INFO])
             val hubUrl = settings.hubUrl
             val info = serverRepository.serverInfo(hubUrl, address)
-                ?: throw IOException("Сервер не вернул информацию")
+                ?: throw IOException(s[Key.ERR_NO_SERVER_INFO])
             val connect = info.connectAddress?.takeIf { it.isNotBlank() } ?: address
             val build = info.build
             val account = runCatching { accountRepository.current() }.getOrNull()
@@ -217,44 +222,43 @@ class LaunchController(
             val manifestHash = build?.manifestHash?.takeIf { it.isNotBlank() }
                 ?: build?.hash?.takeIf { it.isNotBlank() }
             val engineVersion = build?.engineVersion
-                ?: throw IOException("Сервер не сообщил версию движка")
-            append("Сервер: $address")
-            append("Движок: $engineVersion, fork=${build?.forkId ?: "?"}")
+                ?: throw IOException(s[Key.ERR_NO_ENGINE_VERSION])
+            append(s[Key.LOG_SERVER_LINE].format(address))
+            append(s[Key.LOG_ENGINE_LINE].format(engineVersion, build?.forkId ?: "?"))
 
             val env = linuxEnvironment
             val distro = DistroKind.UBUNTU_2404
 
-            setStage(1, "Установка proot")
-            if (!env.isProotInstalled()) env.installProot(::append) else append("proot уже установлен.")
+            setStage(1, s[Key.STAGE_PROOT])
+            if (!env.isProotInstalled()) env.installProot(::append) else append(s[Key.LOG_PROOT_INSTALLED])
 
-            setStage(2, "Развёртывание rootfs")
+            setStage(2, s[Key.STAGE_ROOTFS])
             if (!env.isRootfsInstalled()) {
                 env.installDistro(distro, false, ::progress, ::append)
             } else {
-                append("rootfs уже установлен.")
+                append(s[Key.LOG_ROOTFS_INSTALLED])
             }
 
-            setStage(3, "Установка пакетов")
+            setStage(3, s[Key.STAGE_PACKAGES])
             env.installPackages(distro, ::append)
 
-            setStage(4, "Настройка GPU")
+            setStage(4, s[Key.STAGE_GPU])
             val gpu = GpuDetector.detect()
             env.configureGpu(gpu, ::append)
-            val wayland = settings.displayBackend == "wayland"
-            val wantGpu = wayland && settings.gpuAcceleration && gpu.driver == GpuDriver.PANVK_ZINK
-            val gpuAccel = if (wantGpu) env.ensureGpuStack(::append) else false
+            val wantGpu = settings.gpuAcceleration && gpu.driver == GpuDriver.PANVK_ZINK
+            val gpuAccel = if (wantGpu) env.ensureGpuStack(gpu, ::append) else false
 
-            setStage(5, "Установка движка $engineVersion")
+            setStage(5, "${s[Key.STAGE_ENGINE]} $engineVersion")
             val resolved = engineManager.resolve(engineVersion, "linux-arm64")
-                ?: throw IOException("Нет сборки linux-arm64 для движка $engineVersion")
+                ?: throw IOException(s[Key.ERR_NO_LINUX_ARM64].format(engineVersion))
             val engineDir = engineManager.installDir(resolved.version, resolved.platform)
             if (!engineManager.isInstalled(resolved.version, resolved.platform)) {
                 engineManager.install(resolved, ::progress)
             } else {
-                append("Движок уже скачан (${resolved.platform}).")
+                append(s[Key.LOG_ENGINE_CACHED].format(resolved.platform))
             }
 
-            setStage(6, "Загрузка контента")
+            setStage(6, s[Key.STAGE_CONTENT])
             val baseCommand = env.prepareClient(
                 engineDir,
                 manifestUrl,
@@ -281,27 +285,21 @@ class LaunchController(
             }
             runCatching { settingsStore.setLaunchCommand(command) }
 
-            setStage(7, "Запуск игры")
-            append("Режим вывода: ${if (wayland) "Wayland" else "VNC"}")
-            append("GPU-ускорение: ${if (gpuAccel) "включено (Zink/PanVK)" else "программное (llvmpipe)"}")
-            if (wayland) {
-                runCatching {
-                    wlServer.start()
-                    val km = linuxEnvironment.ensureKeymap(::append)
-                    if (km != null) wlServer.server.input.setKeymap(km)
-                }
+            setStage(7, s[Key.STAGE_LAUNCH])
+            append(s[Key.LOG_OUTPUT_MODE].format("Wayland"))
+            append(if (gpuAccel) s[Key.LOG_GPU_ON] else s[Key.LOG_GPU_OFF])
+            runCatching {
+                wlServer.start()
+                val km = linuxEnvironment.ensureKeymap(::append)
+                if (km != null) wlServer.server.input.setKeymap(km)
             }
-            val audio = wayland
-            if (audio) {
-                env.startAudio(::append)
-                audioBridge = dev.spacestation14.launcher.audio.AudioBridge(env.audioFifo).also { it.start() }
-            }
+            env.startAudio(::append)
+            audioBridge = dev.spacestation14.launcher.audio.AudioBridge(env.audioFifo).also { it.start() }
             gameActive = true
             scope.launch {
                 try {
                     val code = env.launch(
                         commandLine = command,
-                        display = ":0",
                         connectUri = connect,
                         onLine = ::append,
                         authToken = authToken,
@@ -309,12 +307,11 @@ class LaunchController(
                         authServer = authServer,
                         authUserId = authUserId,
                         username = username,
-                        resolution = settings.resolution,
-                        wayland = wayland,
                         gpuAccel = gpuAccel,
-                        audio = audio
+                        gpuDriver = gpu.driver,
+                        audio = true
                     )
-                    append("Игра завершилась, код $code")
+                    append(s[Key.LOG_GAME_EXITED].format(code))
                     _state.update { it.copy(exitCode = code) }
                     if (code != 0) {
                         // Keep the launcher usable and say why the window went black instead of
@@ -323,13 +320,13 @@ class LaunchController(
                             it.copy(
                                 active = true,
                                 finished = true,
-                                title = "Клиент завершился",
-                                error = "Клиент завершился с кодом $code. Лог — выше."
+                                title = s[Key.TITLE_CLIENT_EXITED],
+                                error = s[Key.ERR_CLIENT_EXITED].format(code)
                             )
                         }
                     }
                 } catch (e: Exception) {
-                    append("Ошибка игры: ${e.message}")
+                    append(s[Key.LOG_GAME_ERROR].format(e.message))
                 } finally {
                     gameActive = false
                     runningAddress = null
@@ -347,44 +344,39 @@ class LaunchController(
                 }
             }
             delay(2500)
-            if (!wayland) {
-                runCatching { linuxEnvironment.ensureVnc(":0", ::append) }
-                    .onFailure { append("x11vnc: ${it.message}") }
-                delay(1000)
-            }
             _state.update {
                 it.copy(
                     finished = true,
-                    title = "Игра запущена",
-                    stages = it.stages.map { s -> if (s.state == StageState.ACTIVE) s.copy(state = StageState.DONE) else s }
+                    title = s[Key.TITLE_GAME_STARTED],
+                    stages = it.stages.map { stage -> if (stage.state == StageState.ACTIVE) stage.copy(state = StageState.DONE) else stage }
                 )
             }
             if (!linuxEnvironment.isGameRunning) {
-                append("Клиент завершился до открытия окна.")
+                append(s[Key.ERR_CLIENT_EXITED].format(-1))
                 return
             }
             _gameStarted.value = System.currentTimeMillis()
         } catch (e: Exception) {
             if (linuxEnvironment.cancelRequested) {
-                append("Отменено пользователем.")
-                _state.update { it.copy(active = true, finished = true, title = "Отменено", error = null) }
+                append(s[Key.LOG_CANCELLED])
+                _state.update { it.copy(active = true, finished = true, title = s[Key.TITLE_CANCELLED], error = null) }
             } else {
-                append("ERROR: ${e.message}")
-                markError(e.message ?: "Ошибка запуска")
+                append(s[Key.LOG_ERROR_PREFIX].format(e.message))
+                markError(e.message ?: s[Key.ERR_NO_SERVER_INFO])
             }
         }
     }
 
     companion object {
-        fun defaultStages(): List<Stage> = listOf(
-            "Информация о сервере",
-            "proot",
-            "rootfs",
-            "Пакеты",
-            "GPU",
-            "Движок",
-            "Контент",
-            "Запуск игры"
+        fun defaultStages(s: Strings = I18n.current): List<Stage> = listOf(
+            s[Key.STAGE_SERVER_INFO],
+            s[Key.STAGE_PROOT],
+            s[Key.STAGE_ROOTFS],
+            s[Key.STAGE_PACKAGES],
+            s[Key.STAGE_GPU],
+            s[Key.STAGE_ENGINE],
+            s[Key.STAGE_CONTENT],
+            s[Key.STAGE_LAUNCH]
         ).map { Stage(it) }
 
         private fun ss14ApiBase(address: String): String {
