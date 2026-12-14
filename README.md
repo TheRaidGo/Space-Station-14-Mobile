@@ -1,4 +1,4 @@
-# SS14 Mobile Launcher — Android (Kotlin)
+# Space Station 14 Mobile — Android (Kotlin)
 
 <p align="center">
   <img src="art/ss14-icon.png" alt="Space Station 14" width="128" />

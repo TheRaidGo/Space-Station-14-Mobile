@@ -74,7 +74,7 @@ class Strings internal constructor(
 }
 
 private val EN: Map<Key, String> = mapOf(
-    Key.APP_NAME to "SS14 Mobile Launcher",
+    Key.APP_NAME to "Space Station 14 Mobile",
     Key.LOGIN to "Log in",
     Key.ACCOUNT to "Account",
     Key.CONFIRM_TITLE to "Confirmation",
@@ -240,7 +240,7 @@ private val EN: Map<Key, String> = mapOf(
 )
 
 private val RU: Map<Key, String> = mapOf(
-    Key.APP_NAME to "SS14 Mobile Launcher",
+    Key.APP_NAME to "Space Station 14 Mobile",
     Key.LOGIN to "Войти",
     Key.ACCOUNT to "Аккаунт",
     Key.CONFIRM_TITLE to "Подтверждение",
