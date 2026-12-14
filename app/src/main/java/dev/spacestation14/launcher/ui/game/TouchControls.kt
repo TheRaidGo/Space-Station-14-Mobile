@@ -75,6 +75,18 @@ fun TouchControlsOverlay(
     var joyDelta by remember { mutableStateOf(Offset.Zero) }
     var keyButtonDelta by remember { mutableStateOf(Offset.Zero) }
 
+    // Kept here (always in composition) so the chosen layout survives hiding/showing the keyboard.
+    val languages = keyboardSettings.languageList()
+    var keyboardRussian by remember {
+        mutableStateOf(keyboardSettings.defaultLanguage == "ru" && "ru" in languages)
+    }
+    LaunchedEffect(languages) {
+        if (languages.size == 1) keyboardRussian = "ru" in languages
+    }
+    LaunchedEffect(russianKeyboardEnabled) {
+        if (!russianKeyboardEnabled) keyboardRussian = false
+    }
+
     Box(modifier) {
         Box(
             modifier = Modifier
@@ -111,6 +123,8 @@ fun TouchControlsOverlay(
                 settings = keyboardSettings,
                 onSettingsChange = onKeyboardSettingsChange,
                 onVoice = onVoice,
+                russian = keyboardRussian,
+                onRussianChange = { keyboardRussian = it },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -225,6 +239,8 @@ fun OnScreenKeyboard(
     settings: KeyboardSettings = KeyboardSettings(),
     onSettingsChange: (KeyboardSettings) -> Unit = {},
     onVoice: (String) -> Unit = {},
+    russian: Boolean = false,
+    onRussianChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val s = dev.spacestation14.launcher.i18n.LocalStrings.current
@@ -238,17 +254,10 @@ fun OnScreenKeyboard(
     val compactHeight = (30f * scale).dp
 
     val langs = settings.languageList()
-    var russian by remember { mutableStateOf(settings.defaultLanguage == "ru" && "ru" in langs) }
     var shift by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(KeyboardMode.LETTERS) }
-    LaunchedEffect(langs) {
-        if (langs.size == 1) russian = "ru" in langs
-    }
     LaunchedEffect(russianKeyboardEnabled) {
-        if (!russianKeyboardEnabled) {
-            russian = false
-            shift = false
-        }
+        if (!russianKeyboardEnabled) shift = false
     }
 
     val rows = when (mode) {
@@ -380,7 +389,7 @@ fun OnScreenKeyboard(
                                 height = keyHeight, alpha = keyAlpha, accent = accent,
                                 onClick = {
                                     if (russianKeyboardEnabled) {
-                                        russian = !russian
+                                        onRussianChange(!russian)
                                         shift = false
                                     }
                                 }
