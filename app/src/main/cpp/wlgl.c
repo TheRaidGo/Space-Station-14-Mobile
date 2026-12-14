@@ -343,12 +343,14 @@ JNIEXPORT jlong JNICALL GLFN(glCreate)(JNIEnv *env, jclass cls, jobject jsurface
         return 0;
     }
 
+    // Wayland buffers and GL textures both store row 0 first, and uRect.y already grows downward
+    // (the shader flips to NDC), so the texture coordinates are not flipped.
     static const GLfloat verts[] = {
         // x   y    u   v
-        0.f, 0.f, 0.f, 1.f,
-        1.f, 0.f, 1.f, 1.f,
-        0.f, 1.f, 0.f, 0.f,
-        1.f, 1.f, 1.f, 0.f,
+        0.f, 0.f, 0.f, 0.f,
+        1.f, 0.f, 1.f, 0.f,
+        0.f, 1.f, 0.f, 1.f,
+        1.f, 1.f, 1.f, 1.f,
     };
     glGenBuffers(1, &g->vbo);
     glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
@@ -357,8 +359,13 @@ JNIEXPORT jlong JNICALL GLFN(glCreate)(JNIEnv *env, jclass cls, jobject jsurface
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
 
+    // glCreate runs on the view/UI thread, but frames are drawn on the render thread. A context
+    // can be current on only one thread, so release it here; the render thread makes it current.
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+
     __android_log_print(ANDROID_LOG_INFO, GLTAG,
-                        "gl ready %dx%d dmabuf=%d modifiers=%d", w, h, g->hasDmaBuf, g->hasModifiers);
+                        "gl ready %dx%d dmabuf=%d modifiers=%d ahb=%d image_base=%d", w, h, g->hasDmaBuf, g->hasModifiers,
+                        has_ext(exts, "EGL_ANDROID_image_native_buffer"), has_ext(exts, "EGL_KHR_image_base"));
     return (jlong) (intptr_t) g;
 }
 
@@ -366,12 +373,14 @@ JNIEXPORT void JNICALL GLFN(glRelease)(JNIEnv *env, jclass cls, jlong ptr) {
     (void) env; (void) cls;
     GLWindow *g = (GLWindow *) (intptr_t) ptr;
     if (!g) return;
-    eglMakeCurrent(g->display, g->surface, g->surface, g->context);
-    if (g->progExt) glDeleteProgram(g->progExt);
-    if (g->progTex) glDeleteProgram(g->progTex);
-    if (g->vbo) glDeleteBuffers(1, &g->vbo);
-    if (g->tex2d) glDeleteTextures(1, &g->tex2d);
-    eglMakeCurrent(g->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    // Frames release the context after every swap, so it can be made current here for teardown.
+    if (eglMakeCurrent(g->display, g->surface, g->surface, g->context)) {
+        if (g->progExt) glDeleteProgram(g->progExt);
+        if (g->progTex) glDeleteProgram(g->progTex);
+        if (g->vbo) glDeleteBuffers(1, &g->vbo);
+        if (g->tex2d) glDeleteTextures(1, &g->tex2d);
+        eglMakeCurrent(g->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    }
     eglDestroySurface(g->display, g->surface);
     eglDestroyContext(g->display, g->context);
     eglTerminate(g->display);
@@ -531,4 +540,7 @@ JNIEXPORT void JNICALL GLFN(glEnd)(JNIEnv *env, jclass cls, jlong ptr) {
     if (!g) return;
     glDisable(GL_SCISSOR_TEST);
     eglSwapBuffers(g->display, g->surface);
+    // Let the context go: the render thread re-makes it current each frame, and this keeps
+    // teardown on another thread (detach) race-free.
+    eglMakeCurrent(g->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
