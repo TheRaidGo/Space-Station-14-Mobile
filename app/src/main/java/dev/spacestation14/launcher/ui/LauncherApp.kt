@@ -51,6 +51,7 @@ import dev.spacestation14.launcher.ui.components.LaunchOverlay
 import dev.spacestation14.launcher.ui.components.Ss14Tab
 import dev.spacestation14.launcher.ui.components.Ss14TabBar
 import dev.spacestation14.launcher.ui.screens.AccountScreen
+import dev.spacestation14.launcher.ui.screens.ControlsScreen
 import dev.spacestation14.launcher.ui.screens.HomeScreen
 import dev.spacestation14.launcher.ui.screens.LinuxScreen
 import dev.spacestation14.launcher.ui.screens.NewsScreen
@@ -65,6 +66,7 @@ private fun tabs(s: Strings) = listOf(
     Ss14Tab("servers", s[Key.TAB_SERVERS]),
     Ss14Tab("news", s[Key.TAB_NEWS]),
     Ss14Tab("linux", s[Key.TAB_LINUX]),
+    Ss14Tab("controls", s[Key.TAB_CONTROLS]),
     Ss14Tab("settings", s[Key.TAB_SETTINGS])
 )
 
@@ -139,6 +141,7 @@ fun LauncherApp(container: AppContainer) {
                     composable("news") { NewsScreen(container = container) }
                     composable("linux") { LinuxScreen(container = container) }
                     composable("account") { AccountScreen(container = container) }
+                    composable("controls") { ControlsScreen(container = container) }
                     composable("settings") { SettingsScreen(container = container) }
                     composable(
                         route = "server/{address}",

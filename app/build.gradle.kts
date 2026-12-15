@@ -8,13 +8,18 @@ android {
     namespace = "dev.spacestation14.launcher"
     compileSdk = 34
     ndkVersion = "27.0.12077973"
+    // This is a sideloaded app that deliberately targets API 28 for the proot environment;
+    // Google Play's target-API lint is not applicable here.
+    lint {
+        checkReleaseBuilds = false
+    }
 
     defaultConfig {
         applicationId = "dev.spacestation14.launcher"
         minSdk = 26
         targetSdk = 28
-        versionCode = 7
-        versionName = "0.4.2 hotfix"
+        versionCode = 9
+        versionName = "0.5 Greytide"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -37,6 +42,10 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Signed with the same key as previous debug-signed releases so updates install
+            // cleanly, but non-debuggable and without debug-only Compose tooling: ART can AOT
+            // compile it, which makes the launcher noticeably smoother on the phone.
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

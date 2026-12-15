@@ -30,7 +30,13 @@ data class AppSettings(
     val language: String = "system",
     val russianKeyboard: Boolean = true,
     val performanceMode: Boolean = false,
-    val gpuComposition: Boolean = false
+    val gpuComposition: Boolean = false,
+    /** How a right click is produced: "double_tap" or "button". */
+    val rmbMode: String = "double_tap",
+    /** Max pause between two taps for the second one to count as a right click. */
+    val rmbIntervalMs: Int = 300,
+    /** Two-finger scroll wheel emulation (one finger pinned, the other swipes). */
+    val scrollEmulation: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -48,6 +54,9 @@ class SettingsStore(private val context: Context) {
         val RUSSIAN_KEYBOARD = booleanPreferencesKey("russian_keyboard")
         val PERFORMANCE_MODE = booleanPreferencesKey("performance_mode")
         val GPU_COMPOSITION = booleanPreferencesKey("gpu_composition")
+        val RMB_MODE = stringPreferencesKey("rmb_mode")
+        val RMB_INTERVAL = androidx.datastore.preferences.core.intPreferencesKey("rmb_interval_ms")
+        val SCROLL_EMULATION = booleanPreferencesKey("scroll_emulation")
         val KEYBOARD = stringPreferencesKey("keyboard_settings")
     }
 
@@ -66,7 +75,10 @@ class SettingsStore(private val context: Context) {
                 language = prefs[Keys.LANGUAGE] ?: "system",
                 russianKeyboard = prefs[Keys.RUSSIAN_KEYBOARD] ?: true,
                 performanceMode = prefs[Keys.PERFORMANCE_MODE] ?: false,
-                gpuComposition = prefs[Keys.GPU_COMPOSITION] ?: false
+                gpuComposition = prefs[Keys.GPU_COMPOSITION] ?: false,
+                rmbMode = prefs[Keys.RMB_MODE] ?: "double_tap",
+                rmbIntervalMs = prefs[Keys.RMB_INTERVAL] ?: 300,
+                scrollEmulation = prefs[Keys.SCROLL_EMULATION] ?: true
             )
         }
 
@@ -139,6 +151,18 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setGpuComposition(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.GPU_COMPOSITION] = enabled }
+    }
+
+    suspend fun setRmbMode(mode: String) {
+        context.settingsDataStore.edit { it[Keys.RMB_MODE] = mode.trim() }
+    }
+
+    suspend fun setRmbInterval(ms: Int) {
+        context.settingsDataStore.edit { it[Keys.RMB_INTERVAL] = ms.coerceIn(100, 1500) }
+    }
+
+    suspend fun setScrollEmulation(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SCROLL_EMULATION] = enabled }
     }
 
     /** Wipe every stored preference so the launcher falls back to its built-in defaults. */

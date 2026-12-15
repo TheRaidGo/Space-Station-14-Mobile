@@ -21,12 +21,20 @@ class AuthApi(
     private val http: OkHttpClient,
     private val json: Json
 ) {
-    suspend fun authenticate(username: String, password: String): AuthResult =
+    suspend fun authenticate(
+        username: String,
+        password: String,
+        tfaCode: String? = null,
+    ): AuthResult =
         withContext(Dispatchers.IO) {
             try {
                 val payload = json.encodeToString(
                     AuthRequest.serializer(),
-                    AuthRequest(username = username, password = password)
+                    AuthRequest(
+                        username = username,
+                        password = password,
+                        tfaCode = tfaCode?.trim()?.takeIf { it.isNotEmpty() }
+                    )
                 )
                 val request = Request.Builder()
                     .url(Config.AUTH_URL + "api/auth/authenticate")

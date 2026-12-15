@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +37,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -70,10 +74,15 @@ fun TouchControlsOverlay(
     keyboardSettings: KeyboardSettings = KeyboardSettings(),
     onKeyboardSettingsChange: (KeyboardSettings) -> Unit = {},
     onVoice: (String) -> Unit = {},
+    rmbButtonVisible: Boolean = false,
+    rmbArmed: Boolean = false,
+    onRmbToggle: () -> Unit = {}
 ) {
+    val s = dev.spacestation14.launcher.i18n.LocalStrings.current
     val pressedMove = remember { mutableSetOf<GameKey>() }
     var joyDelta by remember { mutableStateOf(Offset.Zero) }
     var keyButtonDelta by remember { mutableStateOf(Offset.Zero) }
+    var rmbButtonDelta by remember { mutableStateOf(Offset.Zero) }
 
     // Kept here (always in composition) so the chosen layout survives hiding/showing the keyboard.
     val languages = keyboardSettings.languageList()
@@ -92,12 +101,19 @@ fun TouchControlsOverlay(
         if (!keyboardVisible && keyboardMode == KeyboardMode.SETTINGS) keyboardMode = KeyboardMode.LETTERS
     }
 
-    Box(modifier) {
+    BoxWithConstraints(modifier) {
+        val boundW = constraints.maxWidth.toFloat()
+        val boundH = constraints.maxHeight.toFloat()
+        val joyBounds = remember { OverlayBounds() }
+        val keyBounds = remember { OverlayBounds() }
+        val rmbBounds = remember { OverlayBounds() }
+
         Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = 26.dp, bottom = 34.dp)
                 .offset { IntOffset(joyDelta.x.roundToInt(), joyDelta.y.roundToInt()) }
+                .onGloballyPositioned { joyBounds.update(it, joyDelta) }
         ) {
             VirtualJoystick(
                 modifier = Modifier.size(150.dp),
@@ -112,7 +128,7 @@ fun TouchControlsOverlay(
                     .pointerInput(Unit) {
                         detectDragGestures { change, drag ->
                             change.consume()
-                            joyDelta += drag
+                            joyDelta = joyBounds.clamp(joyDelta + drag, boundW, boundH)
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -138,12 +154,48 @@ fun TouchControlsOverlay(
             )
         }
 
+        if (rmbButtonVisible) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 24.dp, bottom = 112.dp)
+                    .offset { IntOffset(rmbButtonDelta.x.roundToInt(), rmbButtonDelta.y.roundToInt()) }
+                    .onGloballyPositioned { rmbBounds.update(it, rmbButtonDelta) }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (rmbArmed) Color(0xFFE8C15A).copy(alpha = 0.88f)
+                            else Color.White.copy(alpha = 0.16f)
+                        )
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, drag ->
+                                change.consume()
+                                rmbButtonDelta = rmbBounds.clamp(rmbButtonDelta + drag, boundW, boundH)
+                            }
+                        }
+                        .clickable(onClick = onRmbToggle),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        s[dev.spacestation14.launcher.i18n.Key.RMB_BUTTON],
+                        color = if (rmbArmed) Color(0xFF161616) else Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
+
         // Drawn last so it stays above the keyboard panel and can turn it off.
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 22.dp, bottom = 34.dp)
                 .offset { IntOffset(keyButtonDelta.x.roundToInt(), keyButtonDelta.y.roundToInt()) }
+                .onGloballyPositioned { keyBounds.update(it, keyButtonDelta) }
         ) {
             Box(
                 modifier = Modifier
@@ -156,7 +208,7 @@ fun TouchControlsOverlay(
                     .pointerInput(Unit) {
                         detectDragGestures { change, drag ->
                             change.consume()
-                            keyButtonDelta += drag
+                            keyButtonDelta = keyBounds.clamp(keyButtonDelta + drag, boundW, boundH)
                         }
                     }
                     .clickable { onKeyboardVisibleChange(!keyboardVisible) },
@@ -165,6 +217,26 @@ fun TouchControlsOverlay(
                 Text(if (keyboardVisible) "⌨×" else "⌨", color = Color.White, fontSize = 26.sp)
             }
         }
+    }
+}
+
+/** Remembers an overlay element's natural position so a drag can keep it fully on screen. */
+private class OverlayBounds {
+    private var base = Offset.Zero
+    private var width = 0f
+    private var height = 0f
+
+    fun update(coords: LayoutCoordinates, delta: Offset) {
+        val pos = coords.positionInRoot()
+        base = Offset(pos.x - delta.x, pos.y - delta.y)
+        width = coords.size.width.toFloat()
+        height = coords.size.height.toFloat()
+    }
+
+    fun clamp(delta: Offset, parentW: Float, parentH: Float): Offset {
+        val x = (base.x + delta.x).coerceIn(0f, (parentW - width).coerceAtLeast(0f)) - base.x
+        val y = (base.y + delta.y).coerceIn(0f, (parentH - height).coerceAtLeast(0f)) - base.y
+        return Offset(x, y)
     }
 }
 
@@ -236,7 +308,7 @@ private val NUMBER_LONG_PRESS = mapOf(
 
 enum class KeyboardMode { LETTERS, SYMBOLS, MORE, SETTINGS }
 
-private val SYMBOL_ROWS = listOf("1234567890", "!@#$%^&*()", "\"'`_+-=[]{}")
+private val SYMBOL_ROWS = listOf("1234567890", "!@#$%^&*()", "\"'`_+-=[]{}", ".,?!")
 private val MORE_ROWS = listOf("©®™€£¥¢§", "±×÷≠≤≥∞√", "←→↑↓★☆♥•")
 
 @Composable
@@ -344,6 +416,13 @@ fun OnScreenKeyboard(
                             if (!text.isNullOrEmpty()) input.paste(text)
                         }
                     )
+                    KbKey(
+                        label = "⚙",
+                        modifier = Modifier.width(40.dp),
+                        height = compactHeight, alpha = keyAlpha, accent = accent,
+                        compact = true,
+                        onClick = { switchMode(KeyboardMode.SETTINGS) }
+                    )
                 }
 
                 rows.forEach { row ->
@@ -447,12 +526,6 @@ fun OnScreenKeyboard(
                         modifier = Modifier.weight(1.2f),
                         height = keyHeight, alpha = keyAlpha, accent = accent,
                         onClick = { tap(input, GameKeys.Enter) }
-                    )
-                    KbKey(
-                        label = "⚙",
-                        modifier = Modifier.weight(1f),
-                        height = keyHeight, alpha = keyAlpha, accent = accent,
-                        onClick = { switchMode(KeyboardMode.SETTINGS) }
                     )
                 }
             }

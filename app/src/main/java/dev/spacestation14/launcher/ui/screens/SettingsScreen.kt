@@ -12,11 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -34,7 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -48,11 +43,9 @@ import dev.spacestation14.launcher.data.local.KeyboardSettings
 import dev.spacestation14.launcher.di.AppContainer
 import dev.spacestation14.launcher.i18n.Key
 import dev.spacestation14.launcher.i18n.LocalStrings
-import dev.spacestation14.launcher.ui.components.KeyboardSettingsPanel
 import dev.spacestation14.launcher.ui.components.ScreenHeader
 import dev.spacestation14.launcher.ui.components.SectionTitle
 import dev.spacestation14.launcher.ui.factoryOf
-import dev.spacestation14.launcher.ui.openUrl
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -139,6 +132,18 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settingsStore.setGpuComposition(enabled) }
     }
 
+    fun setRmbMode(mode: String) {
+        viewModelScope.launch { container.settingsStore.setRmbMode(mode) }
+    }
+
+    fun setRmbInterval(ms: Int) {
+        viewModelScope.launch { container.settingsStore.setRmbInterval(ms) }
+    }
+
+    fun setScrollEmulation(enabled: Boolean) {
+        viewModelScope.launch { container.settingsStore.setScrollEmulation(enabled) }
+    }
+
     fun resetDefaults() {
         viewModelScope.launch { container.settingsStore.resetToDefaults() }
     }
@@ -154,9 +159,6 @@ fun SettingsScreen(container: AppContainer) {
     val viewModel: SettingsViewModel = viewModel(factory = factoryOf { SettingsViewModel(container) })
     val s = LocalStrings.current
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val keyboard by container.settingsStore.keyboardSettings
-        .collectAsStateWithLifecycle(initialValue = KeyboardSettings())
-    val context = LocalContext.current
 
     var hubUrl by remember(state.settings.hubUrl) { mutableStateOf(state.settings.hubUrl) }
     var gameUrl by remember(state.settings.gameUrl) { mutableStateOf(state.settings.gameUrl) }
@@ -225,34 +227,6 @@ fun SettingsScreen(container: AppContainer) {
                 }
                 TextButton(onClick = { hubUrl = Config.HUB_URL }) {
                     Text(s[Key.RESET_DEFAULT])
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider()
-
-            SectionTitle(s[Key.SETTINGS_DOWNLOAD_PLATFORM])
-            Text(
-                s[Key.SETTINGS_DOWNLOAD_PLATFORM_DESC],
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = state.settings.platform == null,
-                    onClick = { viewModel.setPlatform(null) },
-                    label = { Text(s[Key.SETTINGS_AUTO]) }
-                )
-                Config.preferredPlatforms.forEach { platform ->
-                    FilterChip(
-                        selected = state.settings.platform == platform,
-                        onClick = { viewModel.setPlatform(platform) },
-                        label = { Text(platform) }
-                    )
                 }
             }
 
@@ -353,42 +327,6 @@ fun SettingsScreen(container: AppContainer) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(s[Key.SETTINGS_TOUCH_TITLE], fontWeight = FontWeight.Medium)
-                    Text(
-                        s[Key.SETTINGS_TOUCH_DESC],
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = state.settings.controlsEnabled,
-                    onCheckedChange = { viewModel.setControlsEnabled(it) }
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(s[Key.SETTINGS_RUSSIAN_KEYBOARD], fontWeight = FontWeight.Medium)
-                    Text(
-                        s[Key.SETTINGS_RUSSIAN_KEYBOARD_DESC],
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = state.settings.russianKeyboard,
-                    onCheckedChange = { viewModel.setRussianKeyboard(it) }
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
                     Text(s[Key.SETTINGS_PERF_TITLE], fontWeight = FontWeight.Medium)
                     Text(
                         s[Key.SETTINGS_PERF_DESC],
@@ -401,14 +339,6 @@ fun SettingsScreen(container: AppContainer) {
                     onCheckedChange = { viewModel.setPerformanceMode(it) }
                 )
             }
-
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider()
-
-            KeyboardSettingsPanel(
-                settings = keyboard,
-                onChange = { viewModel.setKeyboardSettings(it) }
-            )
 
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
@@ -483,14 +413,6 @@ fun SettingsScreen(container: AppContainer) {
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
-            SectionTitle(s[Key.SETTINGS_LINKS])
-            SettingsLink(s[Key.SETTINGS_WEBSITE], Config.WEBSITE_URL)
-            SettingsLink("Discord", Config.DISCORD_URL)
-            SettingsLink(s[Key.SETTINGS_MANAGE_ACCOUNT], Config.ACCOUNT_MANAGE_URL)
-
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider()
-
             SectionTitle(s[Key.SETTINGS_ABOUT])
             Text(
                 s[Key.SETTINGS_ABOUT_DESC],
@@ -508,37 +430,4 @@ fun SettingsScreen(container: AppContainer) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsLink(title: String, url: String) {
-    val context = LocalContext.current
-    Card(
-        onClick = { openUrl(context, url) },
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.Medium)
-                Text(
-                    url,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-            Icon(
-                Icons.Outlined.OpenInNew,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
+
