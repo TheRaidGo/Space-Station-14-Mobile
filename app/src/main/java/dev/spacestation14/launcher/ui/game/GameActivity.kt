@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -121,6 +122,8 @@ class GameActivity : ComponentActivity() {
                         rmbIntervalMs = settings.rmbIntervalMs,
                         scrollEmulation = settings.scrollEmulation,
                         controlsEnabled = settings.controlsEnabled,
+                        handButton = settings.handButton,
+                        fpsCounter = settings.fpsCounter,
                         keyboardSettings = keyboardSettings,
                         onKeyboardSettingsChange = {
                             scope.launch { container.settingsStore.setKeyboardSettings(it) }
@@ -129,6 +132,7 @@ class GameActivity : ComponentActivity() {
                         registerVoiceConsumer = { voiceConsumer = it },
                         onExit = { container.launchController.exitGame() }
                     )
+                    dev.spacestation14.launcher.ui.components.OpenUrlConfirmDialog(container.openUrlRequests)
                 }
             }
         }
@@ -221,6 +225,8 @@ private fun GameScreen(
     rmbIntervalMs: Int,
     scrollEmulation: Boolean,
     controlsEnabled: Boolean,
+    handButton: Boolean,
+    fpsCounter: Boolean,
     keyboardSettings: KeyboardSettings,
     onKeyboardSettingsChange: (KeyboardSettings) -> Unit,
     onVoice: (String) -> Unit,
@@ -242,6 +248,8 @@ private fun GameScreen(
         rmbIntervalMs = rmbIntervalMs,
         scrollEmulation = scrollEmulation,
         controlsEnabled = controlsEnabled,
+        handButton = handButton,
+        fpsCounter = fpsCounter,
         keyboardSettings = keyboardSettings,
         onKeyboardSettingsChange = onKeyboardSettingsChange,
         onVoice = onVoice,
@@ -267,6 +275,8 @@ private fun WaylandGame(
     rmbIntervalMs: Int,
     scrollEmulation: Boolean,
     controlsEnabled: Boolean,
+    handButton: Boolean,
+    fpsCounter: Boolean,
     keyboardSettings: KeyboardSettings,
     onKeyboardSettingsChange: (KeyboardSettings) -> Unit,
     onVoice: (String) -> Unit,
@@ -292,6 +302,17 @@ private fun WaylandGame(
     val clipboard = LocalClipboardManager.current
     val (internalW, internalH) = WaylandOutput.sizeOf(resolution)
     val view = remember { WlWindowView(context, wl) }
+    var fps by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(view, fpsCounter) {
+        if (fpsCounter) {
+            view.onFps = { value -> view.post { fps = value } }
+        } else {
+            view.onFps = null
+            fps = 0
+        }
+        onDispose { view.onFps = null }
+    }
 
     LaunchedEffect(view, gpuComposition) {
         view.gpuComposition = gpuComposition
@@ -333,8 +354,10 @@ private fun WaylandGame(
                     val slop = viewConfiguration.touchSlop
                     val wheelStep = 40.dp.toPx()
                     awaitPointerEventScope {
-                        var mode = 0 // 0 idle, 1 = LMB, 2 = RMB
+                        var mode = 0 // 0 idle, 1 = LMB, 2 = RMB, 3 = pending double-tap RMB
                         var lastUp = 0L
+                        var lastPos = Offset.Zero
+                        var pendingDown = Offset.Zero
                         // Two-finger gesture: 1 = undecided, 2 = RMB drag, 3 = wheel scroll.
                         var gesture = 0
                         var scrollAccum = 0f
@@ -422,24 +445,48 @@ private fun WaylandGame(
                                     // Ignore the finger that is still down until it lifts.
                                     suppressSingle = pressed.isNotEmpty()
                                     event.changes.forEach { it.consume() }
+                                } else if (mode == 3 && pressed.isEmpty()) {
+                                    // Second tap inside the double-tap interval released without
+                                    // moving: that is the right click.
+                                    pointerAt(window, wl, lastPos)
+                                    wl.server.input.pointerButton(BTN_RIGHT, true)
+                                    wl.server.input.pointerButton(BTN_RIGHT, false)
+                                    lastUp = SystemClock.uptimeMillis()
+                                    mode = 0
+                                    suppressSingle = false
+                                    event.changes.forEach { it.consume() }
                                 } else if (pressed.size == 1) {
                                     val c = pressed[0]
                                     val pos = c.position * factor
+                                    lastPos = pos
                                     when {
                                         suppressSingle -> c.consume()
                                         mode == 0 -> {
                                             val now = SystemClock.uptimeMillis()
                                             pointerAt(window, wl, pos)
-                                            val right = when (rmbMode) {
-                                                "button" -> rmbArmed
-                                                else -> now - lastUp < rmbIntervalMs
-                                            }
-                                            if (right) {
+                                            val quickSecondTap = rmbMode != "button" && now - lastUp < rmbIntervalMs
+                                            val armedButton = rmbMode == "button" && rmbArmed
+                                            if (armedButton) {
                                                 wl.server.input.pointerButton(BTN_RIGHT, true)
                                                 mode = 2
+                                            } else if (quickSecondTap) {
+                                                // Do not press RMB yet: a drag that starts right after
+                                                // a tap must still be a left-button drag.
+                                                pendingDown = c.position
+                                                mode = 3
                                             } else {
                                                 wl.server.input.pointerButton(BTN_LEFT, true)
                                                 mode = 1
+                                            }
+                                            c.consume()
+                                        }
+                                        mode == 3 -> {
+                                            if ((c.position - pendingDown).getDistance() > slop * 1.5f) {
+                                                pointerAt(window, wl, pos)
+                                                wl.server.input.pointerButton(BTN_LEFT, true)
+                                                mode = 1
+                                            } else {
+                                                pointerAt(window, wl, pos)
                                             }
                                             c.consume()
                                         }
@@ -452,6 +499,11 @@ private fun WaylandGame(
                                     when (mode) {
                                         1 -> wl.server.input.pointerButton(BTN_LEFT, false)
                                         2 -> wl.server.input.pointerButton(BTN_RIGHT, false)
+                                        3 -> {
+                                            pointerAt(window, wl, lastPos)
+                                            wl.server.input.pointerButton(BTN_RIGHT, true)
+                                            wl.server.input.pointerButton(BTN_RIGHT, false)
+                                        }
                                     }
                                     if (mode != 0) {
                                         lastUp = SystemClock.uptimeMillis()
@@ -485,8 +537,28 @@ private fun WaylandGame(
                 onVoice = onVoice,
                 rmbButtonVisible = rmbMode == "button",
                 rmbArmed = rmbArmed,
-                onRmbToggle = { rmbArmed = !rmbArmed }
+                onRmbToggle = { rmbArmed = !rmbArmed },
+                handButtonVisible = handButton
             )
+        }
+
+        if (fpsCounter && fps > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0x99000000))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    "$fps FPS",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
 
         if (stuck && window == null) {

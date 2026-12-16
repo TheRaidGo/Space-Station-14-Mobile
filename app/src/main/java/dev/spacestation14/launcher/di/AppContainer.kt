@@ -43,15 +43,24 @@ class AppContainer(context: Context) {
 
     val engineManager = EngineManager(appContext, httpClient, robustApi)
 
-    val linuxEnvironment = LinuxEnvironment(appContext, httpClient)
+    /** Links raised by the guest; shown to the user as a confirmation dialog in both windows. */
+    val openUrlRequests = dev.spacestation14.launcher.ui.OpenUrlRequests()
 
-    val wlServer = dev.spacestation14.launcher.wl.WlServer(
-        java.io.File(appContext.filesDir, "linux/tmp/xdg/wayland-0").apply {
-            parentFile?.mkdirs()
-        }.absolutePath,
-        1280,
-        720
-    )
+    // Constructed lazily: both touch the filesystem (Wayland socket dir, proot rootfs, xdg-open
+    // shim), and none of that is needed until the user actually launches a game.
+    val linuxEnvironment: LinuxEnvironment by lazy {
+        LinuxEnvironment(appContext, httpClient) { url -> openUrlRequests.request(url) }
+    }
+
+    val wlServer: dev.spacestation14.launcher.wl.WlServer by lazy {
+        dev.spacestation14.launcher.wl.WlServer(
+            java.io.File(appContext.filesDir, "linux/tmp/xdg/wayland-0").apply {
+                parentFile?.mkdirs()
+            }.absolutePath,
+            1280,
+            720
+        )
+    }
 
     val serverRepository = ServerRepository(hubApi)
     val accountRepository = AccountRepository(authApi, authStore)
@@ -60,16 +69,18 @@ class AppContainer(context: Context) {
         java.io.File(appContext.filesDir, "logs")
     )
 
-    val launchController = dev.spacestation14.launcher.launch.LaunchController(
-        settingsStore,
-        linuxEnvironment,
-        engineManager,
-        serverRepository,
-        accountRepository,
-        wlServer,
-        appContext,
-        logArchive
-    )
+    val launchController: dev.spacestation14.launcher.launch.LaunchController by lazy {
+        dev.spacestation14.launcher.launch.LaunchController(
+            settingsStore,
+            linuxEnvironment,
+            engineManager,
+            serverRepository,
+            accountRepository,
+            wlServer,
+            appContext,
+            logArchive
+        )
+    }
 
     @Volatile
     var pendingConnect: String? = null

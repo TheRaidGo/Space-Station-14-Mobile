@@ -48,6 +48,7 @@ import dev.spacestation14.launcher.ui.components.Ss14Button
 import dev.spacestation14.launcher.ui.components.Ss14ConfirmDialog
 import dev.spacestation14.launcher.ui.components.Ss14GoldLine
 import dev.spacestation14.launcher.ui.components.LaunchOverlay
+import dev.spacestation14.launcher.ui.components.OpenUrlConfirmDialog
 import dev.spacestation14.launcher.ui.components.Ss14Tab
 import dev.spacestation14.launcher.ui.components.Ss14TabBar
 import dev.spacestation14.launcher.ui.screens.AccountScreen
@@ -179,6 +180,7 @@ fun LauncherApp(container: AppContainer) {
         }
 
         LaunchOverlay(container.launchController, launchState)
+        OpenUrlConfirmDialog(container.openUrlRequests)
     }
 }
 

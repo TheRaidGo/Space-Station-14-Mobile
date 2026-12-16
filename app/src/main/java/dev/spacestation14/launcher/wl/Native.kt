@@ -73,6 +73,7 @@ object Native {
     @JvmStatic external fun glDrawDmabuf(
         gl: Long,
         fd: Int,
+        cacheId: Long,
         importWidth: Int,
         importHeight: Int,
         stride: Int,

@@ -36,7 +36,16 @@ data class AppSettings(
     /** Max pause between two taps for the second one to count as a right click. */
     val rmbIntervalMs: Int = 300,
     /** Two-finger scroll wheel emulation (one finger pinned, the other swipes). */
-    val scrollEmulation: Boolean = true
+    val scrollEmulation: Boolean = true,
+    /** HTTP Basic credentials for servers whose content CDN is a private fork. */
+    val contentUser: String = "",
+    val contentPass: String = "",
+    /** On-screen hand button that presses the X key (swap hands). */
+    val handButton: Boolean = true,
+    /** Game audio (PulseAudio + OpenAL) is independent of the performance switch. */
+    val gameAudio: Boolean = true,
+    /** Show a small FPS counter over the game. Off by default. */
+    val fpsCounter: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -57,6 +66,11 @@ class SettingsStore(private val context: Context) {
         val RMB_MODE = stringPreferencesKey("rmb_mode")
         val RMB_INTERVAL = androidx.datastore.preferences.core.intPreferencesKey("rmb_interval_ms")
         val SCROLL_EMULATION = booleanPreferencesKey("scroll_emulation")
+        val CONTENT_USER = stringPreferencesKey("content_user")
+        val CONTENT_PASS = stringPreferencesKey("content_pass")
+        val HAND_BUTTON = booleanPreferencesKey("hand_button")
+        val GAME_AUDIO = booleanPreferencesKey("game_audio")
+        val FPS_COUNTER = booleanPreferencesKey("fps_counter")
         val KEYBOARD = stringPreferencesKey("keyboard_settings")
     }
 
@@ -78,7 +92,12 @@ class SettingsStore(private val context: Context) {
                 gpuComposition = prefs[Keys.GPU_COMPOSITION] ?: false,
                 rmbMode = prefs[Keys.RMB_MODE] ?: "double_tap",
                 rmbIntervalMs = prefs[Keys.RMB_INTERVAL] ?: 300,
-                scrollEmulation = prefs[Keys.SCROLL_EMULATION] ?: true
+                scrollEmulation = prefs[Keys.SCROLL_EMULATION] ?: true,
+                contentUser = prefs[Keys.CONTENT_USER] ?: "",
+                contentPass = prefs[Keys.CONTENT_PASS] ?: "",
+                handButton = prefs[Keys.HAND_BUTTON] ?: true,
+                gameAudio = prefs[Keys.GAME_AUDIO] ?: true,
+                fpsCounter = prefs[Keys.FPS_COUNTER] ?: false
             )
         }
 
@@ -163,6 +182,25 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setScrollEmulation(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.SCROLL_EMULATION] = enabled }
+    }
+
+    suspend fun setContentCredentials(user: String, password: String) {
+        context.settingsDataStore.edit {
+            it[Keys.CONTENT_USER] = user.trim()
+            it[Keys.CONTENT_PASS] = password
+        }
+    }
+
+    suspend fun setHandButton(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.HAND_BUTTON] = enabled }
+    }
+
+    suspend fun setGameAudio(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.GAME_AUDIO] = enabled }
+    }
+
+    suspend fun setFpsCounter(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.FPS_COUNTER] = enabled }
     }
 
     /** Wipe every stored preference so the launcher falls back to its built-in defaults. */

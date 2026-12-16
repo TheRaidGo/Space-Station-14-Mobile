@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -25,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,15 +86,7 @@ fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState)
                             .background(Ss14Colors.ListBackground)
                             .padding(8.dp)
                     ) {
-                        val fullScroll = rememberScrollState()
-                        SelectionContainer {
-                            Text(
-                                text = state.log.joinToString("\n"),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.fillMaxWidth().verticalScroll(fullScroll)
-                            )
-                        }
+                        LogLines(state.log, Modifier.fillMaxSize())
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -185,15 +181,7 @@ fun LaunchOverlay(controller: LaunchController, state: LaunchController.UiState)
                         .background(Ss14Colors.ListBackground)
                         .padding(8.dp)
                 ) {
-                    val scroll = rememberScrollState()
-                    SelectionContainer {
-                        Text(
-                            text = state.log.joinToString("\n"),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.fillMaxWidth().verticalScroll(scroll)
-                        )
-                    }
+                    LogLines(state.log, Modifier.fillMaxSize())
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -241,3 +229,27 @@ private fun StageRow(stage: LaunchController.Stage) {
 }
 
 private val Color0x4CAF50 = androidx.compose.ui.graphics.Color(0xFF4CAF50)
+
+/**
+ * Scrollable tail of the launch log. A lazy list keeps the cost proportional to the visible lines
+ * instead of laying out the whole buffer on every new line.
+ */
+@Composable
+private fun LogLines(lines: List<String>, modifier: Modifier = Modifier) {
+    val recent = remember(lines) { lines.takeLast(300) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(recent.size) {
+        if (recent.isNotEmpty()) listState.scrollToItem(recent.lastIndex)
+    }
+    SelectionContainer {
+        LazyColumn(state = listState, modifier = modifier) {
+            items(recent) { line ->
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+    }
+}

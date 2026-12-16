@@ -45,11 +45,14 @@ import dev.spacestation14.launcher.i18n.Key
 import dev.spacestation14.launcher.i18n.LocalStrings
 import dev.spacestation14.launcher.ui.components.ScreenHeader
 import dev.spacestation14.launcher.ui.components.SectionTitle
+import dev.spacestation14.launcher.ui.components.Ss14ConfirmDialog
 import dev.spacestation14.launcher.ui.factoryOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
@@ -63,11 +66,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     init {
         viewModelScope.launch {
             container.settingsStore.settings.collect { settings ->
+                // Engine build listing walks the filesystem; keep it off the main thread.
+                val installed = withContext(Dispatchers.IO) { container.engineManager.installedBuilds() }
                 _state.update {
-                    it.copy(
-                        settings = settings,
-                        installed = container.engineManager.installedBuilds()
-                    )
+                    it.copy(settings = settings, installed = installed)
                 }
             }
         }
@@ -75,6 +77,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setHubUrl(url: String) {
         viewModelScope.launch { container.settingsStore.setHubUrl(url) }
+    }
+
+    fun setContentCredentials(user: String, password: String) {
+        viewModelScope.launch { container.settingsStore.setContentCredentials(user, password) }
     }
 
     fun setPlatform(platform: String?) {
@@ -95,6 +101,14 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setPerformanceMode(enabled: Boolean) {
         viewModelScope.launch { container.settingsStore.setPerformanceMode(enabled) }
+    }
+
+    fun setGameAudio(enabled: Boolean) {
+        viewModelScope.launch { container.settingsStore.setGameAudio(enabled) }
+    }
+
+    fun setFpsCounter(enabled: Boolean) {
+        viewModelScope.launch { container.settingsStore.setFpsCounter(enabled) }
     }
 
     fun setKeyboardSettings(value: KeyboardSettings) {
@@ -144,6 +158,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settingsStore.setScrollEmulation(enabled) }
     }
 
+    fun setHandButton(enabled: Boolean) {
+        viewModelScope.launch { container.settingsStore.setHandButton(enabled) }
+    }
+
     fun resetDefaults() {
         viewModelScope.launch { container.settingsStore.resetToDefaults() }
     }
@@ -161,8 +179,30 @@ fun SettingsScreen(container: AppContainer) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     var hubUrl by remember(state.settings.hubUrl) { mutableStateOf(state.settings.hubUrl) }
+    var contentUser by remember(state.settings.contentUser) { mutableStateOf(state.settings.contentUser) }
+    var contentPass by remember(state.settings.contentPass) { mutableStateOf(state.settings.contentPass) }
+    var contentSaved by remember { mutableStateOf(false) }
     var gameUrl by remember(state.settings.gameUrl) { mutableStateOf(state.settings.gameUrl) }
     var logsOpen by remember { mutableStateOf(false) }
+    // 1 = delete client content, 2 = delete engine builds; both ask before wiping anything.
+    var pendingClear by remember { mutableStateOf(0) }
+
+    if (pendingClear != 0) {
+        Ss14ConfirmDialog(
+            title = if (pendingClear == 1) s[Key.SETTINGS_CLEAR_CLIENT] else s[Key.SETTINGS_CLEAR_ENGINES],
+            message = if (pendingClear == 1) {
+                s[Key.SETTINGS_CLEAR_CLIENT_CONFIRM]
+            } else {
+                s[Key.SETTINGS_CLEAR_ENGINES_CONFIRM]
+            },
+            confirmText = s[Key.CLEAR],
+            onConfirm = {
+                if (pendingClear == 1) viewModel.clearClientFiles() else viewModel.clearEngines()
+                pendingClear = 0
+            },
+            onDismiss = { pendingClear = 0 }
+        )
+    }
 
     if (logsOpen) {
         LogArchiveDialog(container.logArchive) { logsOpen = false }
@@ -227,6 +267,51 @@ fun SettingsScreen(container: AppContainer) {
                 }
                 TextButton(onClick = { hubUrl = Config.HUB_URL }) {
                     Text(s[Key.RESET_DEFAULT])
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider()
+
+            SectionTitle(s[Key.SETTINGS_CONTENT_AUTH])
+            Text(
+                s[Key.SETTINGS_CONTENT_AUTH_DESC],
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = contentUser,
+                onValueChange = { contentUser = it; contentSaved = false },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text(s[Key.SETTINGS_CONTENT_USER]) }
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = contentPass,
+                onValueChange = { contentPass = it; contentSaved = false },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text(s[Key.SETTINGS_CONTENT_PASS]) }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = {
+                        viewModel.setContentCredentials(contentUser, contentPass)
+                        contentSaved = true
+                    },
+                    enabled = contentUser.trim() != state.settings.contentUser ||
+                        contentPass != state.settings.contentPass
+                ) {
+                    Text(s[Key.SAVE])
+                }
+                if (contentSaved) {
+                    Text(
+                        s[Key.SETTINGS_CONTENT_SAVED],
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
 
@@ -340,6 +425,44 @@ fun SettingsScreen(container: AppContainer) {
                 )
             }
 
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(s[Key.SETTINGS_GAME_AUDIO], fontWeight = FontWeight.Medium)
+                    Text(
+                        s[Key.SETTINGS_GAME_AUDIO_DESC],
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = state.settings.gameAudio,
+                    onCheckedChange = { viewModel.setGameAudio(it) }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(s[Key.SETTINGS_FPS_COUNTER], fontWeight = FontWeight.Medium)
+                    Text(
+                        s[Key.SETTINGS_FPS_COUNTER_DESC],
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = state.settings.fpsCounter,
+                    onCheckedChange = { viewModel.setFpsCounter(it) }
+                )
+            }
+
             Spacer(Modifier.height(12.dp))
             HorizontalDivider()
 
@@ -391,13 +514,13 @@ fun SettingsScreen(container: AppContainer) {
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { viewModel.clearClientFiles() },
+                    onClick = { pendingClear = 1 },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(s[Key.SETTINGS_CLEAR_CLIENT])
                 }
                 OutlinedButton(
-                    onClick = { viewModel.clearEngines() },
+                    onClick = { pendingClear = 2 },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(s[Key.SETTINGS_CLEAR_ENGINES])

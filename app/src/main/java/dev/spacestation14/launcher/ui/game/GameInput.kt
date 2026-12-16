@@ -11,6 +11,8 @@ object GameKeys {
     val R = GameKey("r", "KeyR")
     val Q = GameKey("q", "KeyQ")
     val F = GameKey("f", "KeyF")
+    /** Latin X — SS14's "swap hands" bind. */
+    val X = GameKey("x", "KeyX")
     val Space = GameKey(" ", "Space")
     val Shift = GameKey("Shift", "ShiftLeft")
     val Tab = GameKey("Tab", "Tab")

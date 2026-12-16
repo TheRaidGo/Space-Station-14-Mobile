@@ -160,9 +160,13 @@ fun roundLabel(runLevel: Int): String = when (runLevel) {
     else -> "Unknown state"
 }
 
+// Compiled once: plainText runs for every news card on every recomposition.
+private val HTML_TAG_REGEX = Regex("<[^>]+>")
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 fun plainText(input: String?): String? = input
-    ?.replace(Regex("<[^>]+>"), " ")
-    ?.replace(Regex("\\s+"), " ")
+    ?.replace(HTML_TAG_REGEX, " ")
+    ?.replace(WHITESPACE_REGEX, " ")
     ?.trim()
     ?.takeIf { it.isNotBlank() }
 

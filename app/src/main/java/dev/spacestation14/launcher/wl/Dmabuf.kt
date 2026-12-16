@@ -162,6 +162,9 @@ internal class DmabufBuffer(
     var fd = -1
         private set
 
+    /** Stable identity for the GL renderer's EGLImage cache; never reused after GC. */
+    val cacheId: Long = nextCacheId.getAndIncrement()
+
     /**
      * The mapping handed to the CPU blit. The client can destroy the buffer while our deferred
      * copy is still pending, and unmapping under that copy is what killed the app with a SIGSEGV
@@ -228,5 +231,9 @@ internal class DmabufBuffer(
         args: Args,
     ) {
         if (opcode == 0) destroy()
+    }
+
+    private companion object {
+        val nextCacheId = java.util.concurrent.atomic.AtomicLong(1)
     }
 }

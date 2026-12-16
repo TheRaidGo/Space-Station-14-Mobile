@@ -39,6 +39,13 @@ class WlWindowView(
             renderer?.gpuComposition = value
         }
 
+    /** FPS callback installed by the game UI; survives the guest window being recreated. */
+    var onFps: ((Int) -> Unit)? = null
+        set(value) {
+            field = value
+            renderer?.onFps = value
+        }
+
     init {
         holder.addCallback(this)
     }
@@ -83,6 +90,7 @@ class WlWindowView(
         val r = WindowRenderer(wl.server, window)
         r.background = background
         r.gpuComposition = gpuComposition
+        r.onFps = onFps
         window.renderer = r
         renderer = r
         if (surfaceReady) attachAndConfigure()

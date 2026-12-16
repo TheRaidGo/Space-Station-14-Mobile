@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
@@ -76,13 +77,15 @@ fun TouchControlsOverlay(
     onVoice: (String) -> Unit = {},
     rmbButtonVisible: Boolean = false,
     rmbArmed: Boolean = false,
-    onRmbToggle: () -> Unit = {}
+    onRmbToggle: () -> Unit = {},
+    handButtonVisible: Boolean = true
 ) {
     val s = dev.spacestation14.launcher.i18n.LocalStrings.current
     val pressedMove = remember { mutableSetOf<GameKey>() }
     var joyDelta by remember { mutableStateOf(Offset.Zero) }
     var keyButtonDelta by remember { mutableStateOf(Offset.Zero) }
     var rmbButtonDelta by remember { mutableStateOf(Offset.Zero) }
+    var handButtonDelta by remember { mutableStateOf(Offset.Zero) }
 
     // Kept here (always in composition) so the chosen layout survives hiding/showing the keyboard.
     val languages = keyboardSettings.languageList()
@@ -107,6 +110,29 @@ fun TouchControlsOverlay(
         val joyBounds = remember { OverlayBounds() }
         val keyBounds = remember { OverlayBounds() }
         val rmbBounds = remember { OverlayBounds() }
+        val handBounds = remember { OverlayBounds() }
+
+        // With the keyboard open, lift the small buttons above it so they never sit on its keys.
+        val kbScale = keyboardSettings.keySize.coerceIn(60, 180) / 100f
+        val kbRows = if (keyboardMode == KeyboardMode.SETTINGS) 2 else 5
+        val kbHeight = (kbRows * 40f * kbScale + (kbRows - 1) * 5f + 16f).dp
+        val maxLift = with(LocalDensity.current) { (constraints.maxHeight * 0.45f / density).dp }
+        val buttonLift = if (keyboardVisible && keyboardSettings.liftButtons) {
+            minOf(kbHeight + 8.dp, maxLift)
+        } else {
+            0.dp
+        }
+        // A button the user already dragged up has less room left; never push it past the top.
+        val pxDensity = LocalDensity.current.density
+        val screenHPx = constraints.maxHeight.toFloat()
+        fun liftFor(baseBottom: Dp, deltaY: Float): Dp {
+            val allowed = screenHPx - baseBottom.value * pxDensity -
+                64f * pxDensity - 8f * pxDensity + deltaY
+            return (maxOf(0f, minOf(buttonLift.value * pxDensity, allowed)) / pxDensity).dp
+        }
+        val rmbLift = liftFor(112.dp, rmbButtonDelta.y)
+        val handLift = liftFor(34.dp, handButtonDelta.y)
+        val keyLift = liftFor(34.dp, keyButtonDelta.y)
 
         Box(
             modifier = Modifier
@@ -158,7 +184,7 @@ fun TouchControlsOverlay(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp, bottom = 112.dp)
+                    .padding(end = 24.dp, bottom = 112.dp + rmbLift)
                     .offset { IntOffset(rmbButtonDelta.x.roundToInt(), rmbButtonDelta.y.roundToInt()) }
                     .onGloballyPositioned { rmbBounds.update(it, rmbButtonDelta) }
             ) {
@@ -189,11 +215,40 @@ fun TouchControlsOverlay(
             }
         }
 
+        // Hand button: one tap presses X (swap hands in SS14). Draggable like the others.
+        if (handButtonVisible) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 96.dp, bottom = 34.dp + handLift)
+                    .offset { IntOffset(handButtonDelta.x.roundToInt(), handButtonDelta.y.roundToInt()) }
+                    .onGloballyPositioned { handBounds.update(it, handButtonDelta) }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, drag ->
+                                change.consume()
+                                handButtonDelta = handBounds.clamp(handButtonDelta + drag, boundW, boundH)
+                            }
+                        }
+                        .clickable { tap(input, GameKeys.X) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    // FE0E forces the monochrome text glyph: the default emoji renders as a yellow hand.
+                    Text("✋\uFE0E", color = Color.White, fontSize = 26.sp)
+                }
+            }
+        }
+
         // Drawn last so it stays above the keyboard panel and can turn it off.
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 22.dp, bottom = 34.dp)
+                .padding(end = 22.dp, bottom = 34.dp + keyLift)
                 .offset { IntOffset(keyButtonDelta.x.roundToInt(), keyButtonDelta.y.roundToInt()) }
                 .onGloballyPositioned { keyBounds.update(it, keyButtonDelta) }
         ) {
@@ -308,8 +363,9 @@ private val NUMBER_LONG_PRESS = mapOf(
 
 enum class KeyboardMode { LETTERS, SYMBOLS, MORE, SETTINGS }
 
-private val SYMBOL_ROWS = listOf("1234567890", "!@#$%^&*()", "\"'`_+-=[]{}", ".,?!")
-private val MORE_ROWS = listOf("©®™€£¥¢§", "±×÷≠≤≥∞√", "←→↑↓★☆♥•")
+// Gboard-style symbol pages: digits, @#$%&*()!", then =+-/_':;?
+private val SYMBOL_ROWS = listOf("1234567890", "@#$%&*()!\"", "=+-/_':;?")
+private val MORE_ROWS = listOf("~\\|<>°^", "©®™€£¥¢§", "±×÷≠≤≥∞√")
 
 @Composable
 fun OnScreenKeyboard(
@@ -425,11 +481,25 @@ fun OnScreenKeyboard(
                     )
                 }
 
-                rows.forEach { row ->
+                rows.forEachIndexed { rowIndex, row ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        // Gboard indents the home row by half a key on each side and gives Shift
+                        // and Backspace a wider slot on the third row.
+                        if (mode == KeyboardMode.LETTERS && rowIndex == 1) {
+                            Spacer(Modifier.weight(0.5f))
+                        }
+                        if (mode == KeyboardMode.LETTERS && rowIndex == 2) {
+                            KbKey(
+                                label = "⇧",
+                                modifier = Modifier.weight(1.4f),
+                                height = keyHeight, alpha = keyAlpha, accent = accent,
+                                highlighted = shift,
+                                onClick = { shift = !shift }
+                            )
+                        }
                         row.forEach { ch ->
                             val variants = when (mode) {
                                 KeyboardMode.LETTERS -> if (russian) {
@@ -452,6 +522,17 @@ fun OnScreenKeyboard(
                                 onVariant = { input.typeChar(it) }
                             )
                         }
+                        if (mode == KeyboardMode.LETTERS && rowIndex == 2) {
+                            KbKey(
+                                label = "⌫",
+                                modifier = Modifier.weight(1.4f),
+                                height = keyHeight, alpha = keyAlpha, accent = accent,
+                                onClick = { tap(input, GameKeys.Backspace) }
+                            )
+                        }
+                        if (mode == KeyboardMode.LETTERS && rowIndex == 1) {
+                            Spacer(Modifier.weight(0.5f))
+                        }
                     }
                 }
                 Row(
@@ -460,7 +541,7 @@ fun OnScreenKeyboard(
                 ) {
                     KbKey(
                         label = if (mode == KeyboardMode.LETTERS) "?123" else "ABC",
-                        modifier = Modifier.weight(1.2f),
+                        modifier = Modifier.weight(1.3f),
                         height = keyHeight, alpha = keyAlpha, accent = accent,
                         onClick = {
                             switchMode(
@@ -468,28 +549,14 @@ fun OnScreenKeyboard(
                             )
                         }
                     )
-                    if (mode == KeyboardMode.LETTERS) {
-                        if (langs.size > 1) {
-                            KbKey(
-                                label = if (russian) "RU" else "EN",
-                                modifier = Modifier.weight(1f),
-                                height = keyHeight, alpha = keyAlpha, accent = accent,
-                                onClick = {
-                                    if (russianKeyboardEnabled) {
-                                        onRussianChange(!russian)
-                                        shift = false
-                                    }
-                                }
-                            )
-                        }
-                        KbKey(
-                            label = "⇧",
-                            modifier = Modifier.weight(1f),
-                            height = keyHeight, alpha = keyAlpha, accent = accent,
-                            highlighted = shift,
-                            onClick = { shift = !shift }
-                        )
-                    } else {
+                    // Gboard keeps comma and period on the bottom row in every layout.
+                    KbKey(
+                        label = ",",
+                        modifier = Modifier.weight(1f),
+                        height = keyHeight, alpha = keyAlpha, accent = accent,
+                        onClick = { input.typeChar(',') }
+                    )
+                    if (mode != KeyboardMode.LETTERS) {
                         KbKey(
                             label = if (mode == KeyboardMode.SYMBOLS) "=\\<" else "?123",
                             modifier = Modifier.weight(1f),
@@ -498,6 +565,19 @@ fun OnScreenKeyboard(
                                 switchMode(
                                     if (mode == KeyboardMode.SYMBOLS) KeyboardMode.MORE else KeyboardMode.SYMBOLS
                                 )
+                            }
+                        )
+                    }
+                    if (mode == KeyboardMode.LETTERS && langs.size > 1) {
+                        KbKey(
+                            label = if (russian) "RU" else "EN",
+                            modifier = Modifier.weight(1f),
+                            height = keyHeight, alpha = keyAlpha, accent = accent,
+                            onClick = {
+                                if (russianKeyboardEnabled) {
+                                    onRussianChange(!russian)
+                                    shift = false
+                                }
                             }
                         )
                     }
@@ -516,14 +596,14 @@ fun OnScreenKeyboard(
                         onClick = { input.typeChar(' ') }
                     )
                     KbKey(
-                        label = "⌫",
-                        modifier = Modifier.weight(1.2f),
+                        label = ".",
+                        modifier = Modifier.weight(1f),
                         height = keyHeight, alpha = keyAlpha, accent = accent,
-                        onClick = { tap(input, GameKeys.Backspace) }
+                        onClick = { input.typeChar('.') }
                     )
                     KbKey(
                         label = "⏎",
-                        modifier = Modifier.weight(1.2f),
+                        modifier = Modifier.weight(1.4f),
                         height = keyHeight, alpha = keyAlpha, accent = accent,
                         onClick = { tap(input, GameKeys.Enter) }
                     )

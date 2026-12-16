@@ -1,10 +1,12 @@
 package dev.spacestation14.launcher.linux
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -30,7 +32,9 @@ import java.util.zip.ZipInputStream
 
 class LinuxEnvironment(
     private val context: Context,
-    private val http: OkHttpClient
+    private val http: OkHttpClient,
+    /** Called when the guest asks to open a link; the UI confirms it with the user first. */
+    private val onOpenUrl: (String) -> Unit = {}
 ) {
     private val baseDir = File(context.filesDir, "linux")
     val rootfsDir = File(baseDir, "rootfs")
@@ -38,7 +42,7 @@ class LinuxEnvironment(
     private val tmpDir = File(baseDir, "tmp")
     private val downloadsDir = File(baseDir, "downloads")
 
-    private val openBridge = OpenBridge(context, tmpDir, rootfsDir)
+    private val openBridge = OpenBridge(tmpDir, rootfsDir, onOpenUrl)
 
     init {
         openBridge.start()
@@ -47,6 +51,14 @@ class LinuxEnvironment(
     private val contentHttp = http.newBuilder()
         .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
         .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+        // OkHttp's default is 5 requests per host: the blob protocol issues many parallel POSTs to
+        // the same CDN, so that limit throttled the whole download.
+        .connectionPool(okhttp3.ConnectionPool(16, 5, java.util.concurrent.TimeUnit.MINUTES))
+        .dispatcher(okhttp3.Dispatcher().apply {
+            // Faster than OkHttp's 5-per-host default, but not enough to saturate a phone.
+            maxRequests = 16
+            maxRequestsPerHost = 12
+        })
         .build()
 
     private val prootBinary: File get() = File(prootDir, "proot")
@@ -492,14 +504,21 @@ class LinuxEnvironment(
         username: String? = null,
         gpuAccel: Boolean = false,
         gpuDriver: GpuDriver = GpuDriver.SOFTWARE,
-        audio: Boolean = false
+        audio: Boolean = false,
+        performance: Boolean = false
     ): Int = withContext(Dispatchers.IO) {
-        val prelude = "mkdir -p /tmp/xdg; chmod 700 /tmp/xdg; "
+        // Networks change between launches; pick up the DNS servers Android is using right now.
+        refreshDns(onLine)
+        val prelude = "mkdir -p /tmp/xdg /root/.cache/mesa_shader_cache; chmod 700 /tmp/xdg; "
         var command = prelude + commandLine.replace("{connect}", shQuote(connectUri))
         username?.takeIf { it.isNotBlank() }?.let { command += " --username ${shQuote(it)}" }
         val extra = mutableMapOf<String, String>()
         extra["DOTNET_ROLL_FORWARD"] = "LatestMajor"
         extra["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
+        extra["DOTNET_TieredPGO"] = "1"
+        // glibc spawns one malloc arena per thread by default; Mesa is thread-heavy and each arena
+        // costs memory on a phone. Two arenas keeps allocation contention low without bloat.
+        extra["MALLOC_ARENA_MAX"] = "2"
         extra["SDL_AUDIODRIVER"] = "dummy"
         extra["ALSOFT_DRIVERS"] = if (audio) "pulse" else "null"
         if (audio) extra["PULSE_SERVER"] = "unix:/tmp/xdg/pulse/native"
@@ -507,7 +526,8 @@ class LinuxEnvironment(
         extra["XDG_SESSION_TYPE"] = "wayland"
         extra["WAYLAND_DISPLAY"] = "wayland-0"
         extra["SDL_VIDEODRIVER"] = "wayland"
-        extra["MESA_SHADER_CACHE_PATH"] = "/tmp/mesa-shader-cache"
+        // Mesa's default cache already lives in the persistent rootfs home, so leave its
+        // configuration alone: overriding it did not help and added writes on every frame.
         if (gpuAccel) {
             val icd = when (gpuDriver) {
                 GpuDriver.TURNIP_ZINK -> TURNIP_ICD_JSON
@@ -527,7 +547,8 @@ class LinuxEnvironment(
             extra["GALLIUM_DRIVER"] = "llvmpipe"
             extra["MESA_GL_VERSION_OVERRIDE"] = "4.5"
             extra["MESA_GLSL_VERSION_OVERRIDE"] = "450"
-            extra["LP_NUM_THREADS"] = "4"
+            extra["LP_NUM_THREADS"] = (Runtime.getRuntime().availableProcessors() - 1)
+                .coerceIn(2, 8).toString()
             extra["GALLIUM_THREAD"] = "1"
         }
         authToken?.takeIf { it.isNotBlank() }?.let { extra["ROBUST_AUTH_TOKEN"] = it }
@@ -610,42 +631,52 @@ class LinuxEnvironment(
             onLine("Reusing cached blobs where possible…")
         }
 
-        onLine("Syncing engine to /root/ss14…")
-        engineDir.copyRecursively(clientDir, overwrite = true)
+        val engineStamp = engineDir.absolutePath
+        val engineMarker = File(clientDir, ".engine-path")
+        if (engineMarker.exists() && engineMarker.readText().trim() == engineStamp) {
+            onLine("Engine files already in place — skipping the full copy.")
+        } else {
+            onLine("Syncing engine to /root/ss14…")
+            engineDir.copyRecursively(clientDir, overwrite = true)
+            engineMarker.writeText(engineStamp)
+        }
 
         val useZip = !contentUrl.isNullOrBlank()
         val useManifest = !manifestUrl.isNullOrBlank() && !manifestDownloadUrl.isNullOrBlank()
         if (haveContent) {
             onLine("Content already installed ($hash).")
-        } else if (useZip) {
-            downloadsDir.mkdirs()
-            val zip = File(downloadsDir, "content.zip")
-            var ok = false
+        } else if (useManifest) {
+            // Manifest first: blobs are content-addressed (so a server update only downloads what
+            // changed) and the blob endpoint stays public on private-fork CDNs where the zip
+            // download answers 401. The zip is kept as a fallback for servers without a manifest.
+            var done = false
             try {
-                onLine("Downloading server content (zip)…")
-                download(contentUrl!!, zip, onProgress)
-                onLine("Extracting content…")
-                extractZip(zip, clientDir)
+                downloadViaManifest(resources, manifestUrl!!, manifestDownloadUrl!!, onProgress, onLine)
                 marker.writeText(hash)
-                ok = true
+                done = true
             } catch (e: Exception) {
                 if (cancelRequested) throw IOException("Cancelled by user")
-                onLine("Zip content failed: ${e.message}")
-            } finally {
-                runCatching { zip.delete() }
+                if (!useZip) throw e
+                onLine("Manifest protocol failed: ${e.message}")
             }
-            if (!ok) {
-                if (useManifest) {
-                    onLine("Trying the manifest protocol…")
-                    downloadViaManifest(resources, manifestUrl!!, manifestDownloadUrl!!, onProgress, onLine)
+            if (!done) {
+                try {
+                    onLine("Falling back to the content zip…")
+                    downloadZip(contentUrl!!, clientDir, onProgress, onLine)
                     marker.writeText(hash)
-                } else {
-                    throw IOException("Could not download server content")
+                } catch (e: Exception) {
+                    if (cancelRequested) throw IOException("Cancelled by user")
+                    throw IOException("Could not download server content: ${e.message}")
                 }
             }
-        } else if (useManifest) {
-            downloadViaManifest(resources, manifestUrl!!, manifestDownloadUrl!!, onProgress, onLine)
-            marker.writeText(hash)
+        } else if (useZip) {
+            try {
+                downloadZip(contentUrl!!, clientDir, onProgress, onLine)
+                marker.writeText(hash)
+            } catch (e: Exception) {
+                if (cancelRequested) throw IOException("Cancelled by user")
+                throw IOException("Could not download server content: ${e.message}")
+            }
         } else {
             onLine("No content URL; the client will download it on connect.")
         }
@@ -670,6 +701,25 @@ class LinuxEnvironment(
             file.useLines { lines -> lines.firstOrNull { it.isNotBlank() } }
         }.getOrNull()?.trimStart() ?: return false
         return first.isNotEmpty() && !first.startsWith("-") && first.contains(':')
+    }
+
+    /** Legacy path: one content zip with an embedded manifest. Some private forks protect it. */
+    private fun downloadZip(
+        url: String,
+        clientDir: File,
+        onProgress: (Long, Long) -> Unit,
+        onLine: (String) -> Unit
+    ) {
+        downloadsDir.mkdirs()
+        val zip = File(downloadsDir, "content.zip")
+        try {
+            onLine("Downloading server content (zip)…")
+            download(url, zip, onProgress)
+            onLine("Extracting content…")
+            extractZip(zip, clientDir)
+        } finally {
+            runCatching { zip.delete() }
+        }
     }
 
     private suspend fun downloadViaManifest(
@@ -699,7 +749,10 @@ class LinuxEnvironment(
         onLine: (String) -> Unit
     ): Map<String, List<String>> = withContext(Dispatchers.IO) {
         onLine("Downloading content manifest…")
-        val manifestText = contentHttp.newCall(Request.Builder().url(manifestUrl).build()).execute().use { resp ->
+        val manifestText = contentHttp.newCall(
+            Request.Builder().url(manifestUrl).withContentAuth().build()
+        ).execute().use { resp ->
+            if (resp.code == 401 || resp.code == 403) throw contentAuthRequired(resp.code)
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading manifest")
             resp.body?.string() ?: throw IOException("Empty content manifest")
         }
@@ -759,7 +812,7 @@ class LinuxEnvironment(
         val totalBytes = AtomicLong(0)
         val lastReport = AtomicLong(0)
         val batches = mutableListOf<Pair<List<String>, List<Int>>>()
-        val chunk = 512
+        val chunk = 384
         var start = 0
         while (start < todoHashes.size) {
             val end = minOf(start + chunk, todoHashes.size)
@@ -776,6 +829,7 @@ class LinuxEnvironment(
                     indices.forEach { bb.putInt(it) }
                     val request = Request.Builder()
                         .url(manifestDownloadUrl)
+                        .withContentAuth()
                         .header("X-Robust-Download-Protocol", "1")
                         .header("Accept-Encoding", "identity")
                         .post(bodyBytes.toRequestBody("application/octet-stream".toMediaType()))
@@ -784,6 +838,7 @@ class LinuxEnvironment(
                     activeCalls += call
                     if (cancelRequested) throw IOException("Cancelled by user")
                     call.execute().use { resp ->
+                        if (resp.code == 401 || resp.code == 403) throw contentAuthRequired(resp.code)
                         if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading content")
                         if (resp.header("Content-Encoding")?.contains("zstd") == true)
                             throw IOException("Unexpected streaming zstd response")
@@ -835,34 +890,39 @@ class LinuxEnvironment(
         if (code != 0) throw IOException("zstd exited with code $code")
     }
 
-    private fun materializeBlobs(
+    private suspend fun materializeBlobs(
         blobDir: File,
         resources: File,
         hashToPaths: Map<String, List<String>>,
         onLine: (String) -> Unit
-    ) {
+    ) = withContext(Dispatchers.IO) {
         val total = hashToPaths.values.sumOf { it.size }
         onLine("Materializing $total files from cache…")
-        var done = 0
-        for ((hash, paths) in hashToPaths) {
-            val blob = File(blobDir, hash)
-            if (!blob.exists()) throw IOException("Missing blob $hash")
-            for (p in paths) {
-                val target = safeChild(resources, p)
-                if (target.exists() && target.length() == blob.length()) {
-                    done++
-                    continue
-                }
-                target.parentFile?.mkdirs()
-                if (target.exists()) target.delete()
-                try {
-                    Files.createLink(target.toPath(), blob.toPath())
-                } catch (e: Exception) {
-                    blob.copyTo(target, overwrite = true)
-                }
-                done++
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        val jobs = hashToPaths.flatMap { (hash, paths) -> paths.map { hash to it } }
+        for (batch in jobs.chunked(256)) {
+            coroutineScope {
+                batch.map { (hash, path) ->
+                    async(Dispatchers.IO) {
+                        val blob = File(blobDir, hash)
+                        if (!blob.exists()) throw IOException("Missing blob $hash")
+                        val target = safeChild(resources, path)
+                        if (!(target.exists() && target.length() == blob.length())) {
+                            target.parentFile?.mkdirs()
+                            if (target.exists()) target.delete()
+                            try {
+                                Files.createLink(target.toPath(), blob.toPath())
+                            } catch (e: Exception) {
+                                blob.copyTo(target, overwrite = true)
+                            }
+                        }
+                        done.incrementAndGet()
+                    }
+                }.awaitAll()
             }
-            if (done / 2000 != (done - paths.size) / 2000) onLine("Materializing: $done/$total")
+            if (done.get() / 2000 != (done.get() - batch.size) / 2000) {
+                onLine("Materializing: ${done.get()}/$total")
+            }
         }
         // Drop blobs from older server versions so the cache stays bounded.
         val keep = hashToPaths.keys
@@ -1077,13 +1137,40 @@ class LinuxEnvironment(
         onLine("SELFTEST echo exit=$code")
     }
 
+    /**
+     * Some servers host their build on a CDN that only serves private forks, which answers 401
+     * unless the request carries HTTP Basic credentials. The user can save them in Options.
+     */
+    @Volatile
+    private var contentAuthHeader: String? = null
+
+    fun setContentAuth(user: String?, password: String?) {
+        contentAuthHeader = if (!user.isNullOrBlank() && !password.isNullOrBlank()) {
+            okhttp3.Credentials.basic(user, password)
+        } else {
+            null
+        }
+    }
+
+    private fun Request.Builder.withContentAuth(): Request.Builder {
+        contentAuthHeader?.let { header("Authorization", it) }
+        return this
+    }
+
+    private fun contentAuthRequired(code: Int): IOException = IOException(
+        dev.spacestation14.launcher.i18n.I18n.current[
+            dev.spacestation14.launcher.i18n.Key.ERR_CONTENT_AUTH
+        ].format(code)
+    )
+
     private fun download(
         url: String,
         destination: File,
         onProgress: (Long, Long) -> Unit
     ) {
-        val request = Request.Builder().url(url).build()
+        val request = Request.Builder().url(url).withContentAuth().build()
         http.newCall(request).execute().use { response ->
+            if (response.code == 401 || response.code == 403) throw contentAuthRequired(response.code)
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} downloading $url")
             val body = response.body ?: throw IOException("Empty response downloading $url")
             val total = body.contentLength()
@@ -1196,13 +1283,48 @@ class LinuxEnvironment(
         }
         rootfsDir.setReadable(true, false)
         rootfsDir.setExecutable(true, false)
-        File(rootfsDir, "etc/resolv.conf").let { file ->
-            file.delete()
-            file.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
-        }
+        refreshDns(onLine)
         File(rootfsDir, ".distro").writeText(distro.name)
         File(rootfsDir, ".distro-installed").writeText(distro.displayName)
-        onLine("DNS configured: /etc/resolv.conf")
+    }
+
+    /**
+     * The guest cannot use Android's resolver, and hardcoded public DNS (1.1.1.1/8.8.8.8) is
+     * blocked on plenty of mobile networks. That made every server addressed by a hostname
+     * unreachable while raw-IP servers still worked. Copy the DNS servers of the active network
+     * into the rootfs before each launch and keep the public ones only as a fallback.
+     */
+    fun refreshDns(onLine: (String) -> Unit = {}) {
+        val ipv4 = linkedSetOf<String>()
+        val ipv6 = linkedSetOf<String>()
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val active = cm?.activeNetwork
+            val props = active?.let { cm.getLinkProperties(it) }
+            props?.dnsServers?.forEach { address ->
+                val host = address.hostAddress?.substringBefore('%')?.takeIf { it.isNotBlank() }
+                    ?: return@forEach
+                if (host.contains(':')) ipv6.add(host) else ipv4.add(host)
+            }
+        }
+        val servers = buildList {
+            addAll(ipv4)
+            addAll(ipv6)
+            add("1.1.1.1")
+            add("8.8.8.8")
+        }
+        val resolv = File(rootfsDir, "etc/resolv.conf")
+        runCatching {
+            resolv.parentFile?.mkdirs()
+            resolv.writeText(servers.joinToString("") { "nameserver $it\n" })
+            onLine("DNS configured: " + servers.joinToString(", "))
+        }.onFailure { Log.w("SS14Linux", "cannot write resolv.conf", it) }
+
+        // Without avahi the guest stalls for seconds on mdns lookups; files+dns is all it needs.
+        val nsswitch = File(rootfsDir, "etc/nsswitch.conf")
+        runCatching {
+            if (!nsswitch.exists()) nsswitch.writeText("hosts: files dns\n")
+        }
     }
 
     private fun copyAsset(assetPath: String, destination: File) {

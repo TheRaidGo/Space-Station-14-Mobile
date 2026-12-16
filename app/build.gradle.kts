@@ -18,8 +18,8 @@ android {
         applicationId = "dev.spacestation14.launcher"
         minSdk = 26
         targetSdk = 28
-        versionCode = 9
-        versionName = "0.5 Greytide"
+        versionCode = 10
+        versionName = "0.6 BlueSpace"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -41,6 +41,9 @@ android {
 
     buildTypes {
         release {
+            // Kept off: R8 (Compose + lifecycle 2.8) crashed at startup with
+            // "CompositionLocal LocalLifecycleOwner not present". The real speed-up comes from a
+            // non-debuggable, tooling-free build plus the UI/flow fixes below.
             isMinifyEnabled = false
             // Signed with the same key as previous debug-signed releases so updates install
             // cleanly, but non-debuggable and without debug-only Compose tooling: ART can AOT

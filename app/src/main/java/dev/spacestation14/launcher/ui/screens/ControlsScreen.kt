@@ -221,6 +221,13 @@ fun ControlsScreen(container: AppContainer) {
                     checked = state.settings.scrollEmulation,
                     onChange = { viewModel.setScrollEmulation(it) }
                 )
+                Spacer(Modifier.height(8.dp))
+                ToggleRow(
+                    title = s[Key.SETTINGS_HAND_BUTTON],
+                    subtitle = s[Key.SETTINGS_HAND_BUTTON_DESC],
+                    checked = state.settings.handButton,
+                    onChange = { viewModel.setHandButton(it) }
+                )
             }
 
             item {

@@ -9,6 +9,7 @@ import dev.spacestation14.launcher.i18n.I18n
 import dev.spacestation14.launcher.i18n.Key
 import dev.spacestation14.launcher.i18n.Strings
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import dev.spacestation14.launcher.MainActivity
 import dev.spacestation14.launcher.engine.EngineManager
@@ -59,6 +60,34 @@ class LaunchController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(UiState())
     val state = _state.asStateFlow()
+
+    // Log lines arrive hundreds per second from apt/the client. Publishing each one rebuilds the
+    // whole Compose tree, so batch them and publish at most ~12 times a second.
+    private val logLock = Any()
+    private val pendingLog = ArrayList<String>()
+    private var lastProgressTime = 0L
+    private var lastProgressFraction: Float? = null
+
+    init {
+        scope.launch {
+            while (true) {
+                delay(80)
+                flushLog()
+            }
+        }
+    }
+
+    private fun flushLog() {
+        val batch = synchronized(logLock) {
+            if (pendingLog.isEmpty()) return
+            val lines = pendingLog.toList()
+            pendingLog.clear()
+            lines
+        }
+        _state.update { current ->
+            current.copy(log = (current.log + batch).takeLast(2000))
+        }
+    }
 
     private val _gameStarted = MutableStateFlow(0L)
     val gameStarted = _gameStarted.asStateFlow()
@@ -193,15 +222,21 @@ class LaunchController(
         _gameStarted.value = 0L
     }
 
-    fun logText(): String = _state.value.log.joinToString("\n")
+    fun logText(): String {
+        synchronized(logLock) {
+            val all = _state.value.log + pendingLog
+            return all.takeLast(2000).joinToString("\n")
+        }
+    }
 
     private fun append(line: String) {
         Log.i("SS14Run", line)
         logArchive.append(line)
-        _state.update { it.copy(log = (it.log + line).takeLast(2000)) }
+        synchronized(logLock) { pendingLog.add(line) }
     }
 
     private fun setStage(index: Int, title: String) {
+        flushLog()
         _state.update { current ->
             current.copy(
                 title = title,
@@ -218,6 +253,7 @@ class LaunchController(
     }
 
     private fun markError(message: String) {
+        flushLog()
         _state.update { current ->
             current.copy(
                 error = message,
@@ -230,15 +266,23 @@ class LaunchController(
     }
 
     private fun progress(downloaded: Long, total: Long) {
-        _state.update {
-            it.copy(fraction = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else null)
-        }
+        val fraction = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else null
+        val now = SystemClock.uptimeMillis()
+        // Download chunks arrive every few KB: coalesce to ~10 updates/sec (the bar cannot show
+        // more than that anyway) and always let the final 100% through.
+        if (now - lastProgressTime < 100 && (fraction ?: 0f) < 1f) return
+        if (fraction == lastProgressFraction) return
+        lastProgressTime = now
+        lastProgressFraction = fraction
+        _state.update { it.copy(fraction = fraction) }
     }
 
     private suspend fun runPipeline(address: String) {
         val settings = settingsStore.current()
         I18n.setLanguage(settings.language)
         val s = I18n.current
+        // Private-fork CDNs answer 401 without HTTP Basic credentials; the user saves them in Options.
+        linuxEnvironment.setContentAuth(settings.contentUser, settings.contentPass)
         _state.value = UiState(active = true, stages = defaultStages(s))
         // Set when the client dies on its own while its window is up, so the finally block keeps
         // that window (showing the reason) instead of jumping back to the launcher.
@@ -275,6 +319,21 @@ class LaunchController(
 
             val env = linuxEnvironment
             val distro = DistroKind.UBUNTU_2404
+
+            // Hostname servers failed while raw-IP servers worked: make DNS resolution visible in
+            // the log instead of leaving the user with a silent client-side failure.
+            if (env.isReady()) {
+                val host = connect.substringAfter("://", connect)
+                    .substringBefore('/')
+                    .substringBefore('?')
+                    .substringBefore(':')
+                if (host.isNotBlank() && !host.isNumericHost()) {
+                    append(s[Key.LOG_DNS_CHECK].format(host))
+                    runCatching {
+                        env.exec(listOf("/bin/sh", "-c", "getent hosts $host"), ::append)
+                    }
+                }
+            }
 
             setStage(1, s[Key.STAGE_PROOT])
             checkCancelled()
@@ -365,7 +424,7 @@ class LaunchController(
                 val km = linuxEnvironment.ensureKeymap(::append)
                 if (km != null) wlServer.server.input.setKeymap(km)
             }
-            val audio = !settings.performanceMode
+            val audio = settings.gameAudio
             if (audio) {
                 env.startAudio(::append)
                 audioBridge = dev.spacestation14.launcher.audio.AudioBridge(env.audioFifo).also { it.start() }
@@ -386,7 +445,8 @@ class LaunchController(
                         gpuDriver = gpu.driver,
                         // Must match whether PulseAudio was actually started: pointing OpenAL at a
                         // missing Pulse server made the client abort while loading audio.
-                        audio = audio
+                        audio = audio,
+                        performance = settings.performanceMode
                     )
                     append(s[Key.LOG_GAME_EXITED].format(code))
                     _state.update { it.copy(exitCode = code) }
@@ -475,3 +535,8 @@ class LaunchController(
         }
     }
 }
+
+private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+
+/** True for raw IPv4/IPv6 literals, which need no name resolution inside the guest. */
+private fun String.isNumericHost(): Boolean = IPV4_REGEX.matches(this) || contains(':')

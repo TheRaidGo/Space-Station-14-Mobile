@@ -1,6 +1,7 @@
 package dev.spacestation14.launcher.ui.screens
 
 import android.util.Log
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,6 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -52,6 +56,7 @@ import dev.spacestation14.launcher.ui.components.Ss14Button
 import dev.spacestation14.launcher.ui.components.Ss14ConfirmDialog
 import dev.spacestation14.launcher.ui.factoryOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -78,8 +83,16 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
     private val _state = MutableStateFlow(LinuxUiState())
     val state = _state.asStateFlow()
 
+    // The pipeline can emit hundreds of log lines a second; batch them so Compose recomposes a
+    // handful of times per second instead of on every line.
+    private val logLock = Any()
+    private val pendingLog = ArrayList<String>()
+    private var lastProgressTime = 0L
+    private var lastProgressFraction: Float? = null
+
     init {
-        refresh()
+        // The environment checks touch the filesystem, so never run them on the main thread.
+        viewModelScope.launch(Dispatchers.IO) { refresh() }
         viewModelScope.launch(Dispatchers.IO) {
             val gpu = GpuDetector.detect()
             val savedCommand = runCatching { container.settingsStore.current().launchCommand }
@@ -88,6 +101,26 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
                 it.copy(gpu = gpu, launchCommand = it.launchCommand.ifBlank { savedCommand })
             }
         }
+        viewModelScope.launch {
+            while (true) {
+                delay(80)
+                flushLog()
+            }
+        }
+    }
+
+    fun refreshFromUi() {
+        viewModelScope.launch(Dispatchers.IO) { refresh(true) }
+    }
+
+    private fun flushLog() {
+        val batch = synchronized(logLock) {
+            if (pendingLog.isEmpty()) return
+            val lines = pendingLog.toList()
+            pendingLog.clear()
+            lines
+        }
+        _state.update { it.copy(log = (it.log + batch).takeLast(400)) }
     }
 
     fun playPending() {
@@ -136,6 +169,8 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val env = container.linuxEnvironment
             val s = I18n.current
+            val settings = runCatching { container.settingsStore.current() }.getOrNull()
+            env.setContentAuth(settings?.contentUser, settings?.contentPass)
             _state.update {
                 it.copy(busy = true, error = null, log = emptyList(), fraction = null, lastExit = null)
             }
@@ -369,21 +404,28 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun clearLog() {
+        synchronized(logLock) { pendingLog.clear() }
         _state.update { it.copy(log = emptyList()) }
     }
 
     private fun phase(text: String) {
+        flushLog()
         _state.update { it.copy(phase = text) }
         append("» $text")
     }
 
     private fun append(line: String) {
         Log.i("SS14Linux", line)
-        _state.update { it.copy(log = (it.log + line).takeLast(400)) }
+        synchronized(logLock) { pendingLog.add(line) }
     }
 
     private fun progress(downloaded: Long, total: Long) {
         val fraction = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else null
+        val now = SystemClock.uptimeMillis()
+        if (now - lastProgressTime < 100 && (fraction ?: 0f) < 1f) return
+        if (fraction == lastProgressFraction) return
+        lastProgressTime = now
+        lastProgressFraction = fraction
         _state.update { it.copy(fraction = fraction) }
     }
 }
@@ -477,7 +519,7 @@ fun LinuxScreen(container: AppContainer) {
                     text = s[Key.REFRESH],
                     onClick = {
                         pendingConfirm = {
-                            viewModel.refresh(true)
+                            viewModel.refreshFromUi()
                         }
                     },
                     enabled = !state.busy
@@ -588,26 +630,29 @@ private fun StatusRow(label: String, ok: Boolean) {
 @Composable
 private fun LogView(lines: List<String>) {
     val s = LocalStrings.current
-    val scroll = rememberScrollState()
+    val listState = rememberLazyListState()
     LaunchedEffect(lines.size) {
-        scroll.animateScrollTo(scroll.maxValue)
+        if (lines.isNotEmpty()) listState.scrollToItem(lines.lastIndex)
     }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(
+        // Lazy: only the visible lines are laid out, so a busy apt/client log stays smooth.
+        LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(220.dp)
-                .verticalScroll(scroll)
                 .padding(10.dp)
         ) {
             if (lines.isEmpty()) {
-                Text(
-                    s[Key.LINUX_EMPTY_LOG],
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                item {
+                    Text(
+                        s[Key.LINUX_EMPTY_LOG],
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             } else {
-                lines.forEach { line ->
+                items(lines) { line ->
                     Text(
                         line,
                         style = MaterialTheme.typography.bodySmall,

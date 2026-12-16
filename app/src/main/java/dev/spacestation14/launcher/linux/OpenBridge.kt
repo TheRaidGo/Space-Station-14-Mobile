@@ -1,8 +1,5 @@
 package dev.spacestation14.launcher.linux
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.system.Os
 import android.util.Log
 import java.io.File
@@ -13,9 +10,9 @@ import kotlin.concurrent.thread
  * shared runtime dir, and we hand it to Android's browser with ACTION_VIEW.
  */
 class OpenBridge(
-    private val context: Context,
     private val tmpDir: File,
-    rootfsDir: File,
+    private val rootfsDir: File,
+    private val onOpenUrl: (String) -> Unit,
 ) {
     private val fifo = File(tmpDir, "open.fifo")
     private val guestFifo = "/tmp/${fifo.name}"
@@ -23,16 +20,17 @@ class OpenBridge(
     @Volatile
     private var started = false
 
-    init {
-        installShim(rootfsDir)
-    }
-
     fun start() {
         if (started) return
         started = true
-        tmpDir.mkdirs()
-        fifo.delete()
+        // Directory setup and the xdg-open shim do file IO, so they run on the bridge thread
+        // instead of blocking Application.onCreate.
         thread(name = "open-bridge", isDaemon = true) {
+            runCatching {
+                tmpDir.mkdirs()
+                fifo.delete()
+                installShim(rootfsDir)
+            }
             while (true) {
                 try {
                     if (!fifo.exists()) Os.mkfifo(fifo.path, "600".toInt(8))
@@ -49,10 +47,8 @@ class OpenBridge(
     private fun open(target: String) {
         val url = target.trim()
         if (!url.startsWith("http://") && !url.startsWith("https://")) return
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }
-            .onFailure { Log.w(TAG, "no browser for $url", it) }
+        // Never open silently: the UI asks the user first.
+        onOpenUrl(url)
     }
 
     private fun installShim(rootfsDir: File) {

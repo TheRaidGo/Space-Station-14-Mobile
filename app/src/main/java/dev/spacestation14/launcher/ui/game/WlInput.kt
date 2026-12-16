@@ -33,6 +33,7 @@ class WlInputTarget(private val wl: WlServer) : GameInputTarget {
         "r" -> 19
         "q" -> 16
         "f" -> 33
+        "x" -> 45
         " " -> 57
         "Shift" -> 42
         "Tab" -> 15

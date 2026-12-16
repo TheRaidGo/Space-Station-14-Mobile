@@ -1,4 +1,10 @@
 -keepattributes *Annotation*, InnerClasses
+
+# Native entry points must keep their JNI names even under R8.
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+
 -dontnote kotlinx.serialization.**
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;

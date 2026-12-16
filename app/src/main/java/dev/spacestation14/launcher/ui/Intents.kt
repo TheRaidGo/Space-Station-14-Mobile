@@ -5,6 +5,22 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Requests to open a link, raised from the Linux guest and confirmed by the user in the UI. */
+class OpenUrlRequests {
+    private val _pending = MutableStateFlow<String?>(null)
+    val pending = _pending.asStateFlow()
+
+    fun request(url: String) {
+        _pending.value = url
+    }
+
+    fun clear() {
+        _pending.value = null
+    }
+}
 
 fun openUrl(context: Context, url: String) {
     try {

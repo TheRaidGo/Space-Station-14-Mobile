@@ -69,6 +69,13 @@ class WindowRenderer(
     @Volatile
     var gpuComposition = false
 
+    /** Called about twice a second with the presented frame rate, from the render thread. */
+    @Volatile
+    var onFps: ((Int) -> Unit)? = null
+
+    private var fpsFrames = 0
+    private var fpsStartNanos = 0L
+
     @Volatile
     var background = 0xFF1A1B26.toInt()
         set(value) {
@@ -111,6 +118,10 @@ class WindowRenderer(
             height = h
             buffers = BufferDamage()
             redrawAll = true
+            fpsFrames = 0
+            fpsStartNanos = 0L
+            Log.i("WlWindowView", "renderer ${w}x$h path=${if (gl != 0L) "gpu" else "cpu"}")
+            if (gl == 0L && gpuComposition) Log.w("WlWindowView", "GPU composition unavailable, using the CPU blit")
         }
         requestFrame()
     }
@@ -140,6 +151,15 @@ class WindowRenderer(
 
     private fun frame(nanos: Long) {
         frameRequested.set(false)
+        fpsFrames++
+        if (fpsStartNanos == 0L) fpsStartNanos = nanos
+        val elapsed = nanos - fpsStartNanos
+        if (elapsed >= 500_000_000L) {
+            val fps = ((fpsFrames * 1_000_000_000L + elapsed / 2) / elapsed).toInt()
+            fpsFrames = 0
+            fpsStartNanos = nanos
+            onFps?.invoke(fps)
+        }
         try {
             lock.withLock {
                 if (native == 0L && gl == 0L) return
@@ -217,7 +237,7 @@ class WindowRenderer(
             val d = layer.dmabuf
             if (d != null && d.fd >= 0 && d.width > 0 && d.height > 0 &&
                 Native.glDrawDmabuf(
-                    gl, d.fd, d.width, d.height, d.stride, d.offset, d.drmFormat, d.modifierHi, d.modifierLo,
+                    gl, d.fd, d.cacheId, d.width, d.height, d.stride, d.offset, d.drmFormat, d.modifierHi, d.modifierLo,
                     layer.x, layer.y, layer.width, layer.height, d.format == 1
                 )
             ) {

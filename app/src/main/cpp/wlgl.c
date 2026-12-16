@@ -31,6 +31,14 @@ typedef struct {
     uint32_t px[];
 } Store;
 
+#define DMABUF_CACHE_SIZE 6
+
+typedef struct {
+    jlong id;
+    GLuint tex;
+    EGLImageKHR image;
+} DmabufCacheEntry;
+
 typedef struct {
     ANativeWindow *window;
     EGLDisplay display;
@@ -40,6 +48,10 @@ typedef struct {
     int translucent;
 
     GLuint progExt, progTex, vbo, tex2d;
+    int texW, texH;
+
+    DmabufCacheEntry dmabufCache[DMABUF_CACHE_SIZE];
+    int dmabufNext;
 
     GLint extTex, extRect, extView, extOpaque;
     GLint texTex, texRect, texView, texOpaque;
@@ -359,13 +371,16 @@ JNIEXPORT jlong JNICALL GLFN(glCreate)(JNIEnv *env, jclass cls, jobject jsurface
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
 
+    const char *glRenderer = (const char *) glGetString(GL_RENDERER);
+    const char *glVersion = (const char *) glGetString(GL_VERSION);
     // glCreate runs on the view/UI thread, but frames are drawn on the render thread. A context
     // can be current on only one thread, so release it here; the render thread makes it current.
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 
     __android_log_print(ANDROID_LOG_INFO, GLTAG,
-                        "gl ready %dx%d dmabuf=%d modifiers=%d ahb=%d image_base=%d", w, h, g->hasDmaBuf, g->hasModifiers,
-                        has_ext(exts, "EGL_ANDROID_image_native_buffer"), has_ext(exts, "EGL_KHR_image_base"));
+                        "gl ready %dx%d dmabuf=%d modifiers=%d ahb=%d image_base=%d gl=%s (%s)", w, h, g->hasDmaBuf,
+                        g->hasModifiers, has_ext(exts, "EGL_ANDROID_image_native_buffer"),
+                        has_ext(exts, "EGL_KHR_image_base"), glRenderer ? glRenderer : "?", glVersion ? glVersion : "?");
     return (jlong) (intptr_t) g;
 }
 
@@ -375,6 +390,13 @@ JNIEXPORT void JNICALL GLFN(glRelease)(JNIEnv *env, jclass cls, jlong ptr) {
     if (!g) return;
     // Frames release the context after every swap, so it can be made current here for teardown.
     if (eglMakeCurrent(g->display, g->surface, g->surface, g->context)) {
+        for (int i = 0; i < DMABUF_CACHE_SIZE; i++) {
+            if (g->dmabufCache[i].tex) glDeleteTextures(1, &g->dmabufCache[i].tex);
+            if (g->dmabufCache[i].image != EGL_NO_IMAGE_KHR)
+                g->destroyImage(g->display, g->dmabufCache[i].image);
+            g->dmabufCache[i].tex = 0;
+            g->dmabufCache[i].image = EGL_NO_IMAGE_KHR;
+        }
         if (g->progExt) glDeleteProgram(g->progExt);
         if (g->progTex) glDeleteProgram(g->progTex);
         if (g->vbo) glDeleteBuffers(1, &g->vbo);
@@ -454,7 +476,14 @@ static void draw_store(GLWindow *g, Store *st, int x, int y, int w, int h, int o
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, st->width, st->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, st->px);
+    if (g->texW != st->width || g->texH != st->height) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, st->width, st->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, st->px);
+        g->texW = st->width;
+        g->texH = st->height;
+    } else {
+        // Reuse the texture storage instead of reallocating it every frame.
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, st->width, st->height, GL_RGBA, GL_UNSIGNED_BYTE, st->px);
+    }
     glUniform1i(g->texTex, 0);
     glUniform4f(g->texRect, (float) x, (float) y, (float) w, (float) h);
     glUniform2f(g->texView, (float) g->width, (float) g->height);
@@ -477,51 +506,69 @@ static void draw_store(GLWindow *g, Store *st, int x, int y, int w, int h, int o
 
 // Imports a linear dma-buf plane as an external texture and draws it. Returns
 // false when the buffer cannot be imported, so the caller can fall back.
-JNIEXPORT jboolean JNICALL GLFN(glDrawDmabuf)(JNIEnv *env, jclass cls, jlong ptr, jint fd, jint importW, jint importH,
-                                              jint stride, jint offset, jint fourcc, jint modifierHi, jint modifierLo,
-                                              jint x, jint y, jint w, jint h, jboolean opaque) {
+JNIEXPORT jboolean JNICALL GLFN(glDrawDmabuf)(JNIEnv *env, jclass cls, jlong ptr, jint fd, jlong cacheId,
+                                              jint importW, jint importH, jint stride, jint offset, jint fourcc,
+                                              jint modifierHi, jint modifierLo, jint x, jint y, jint w, jint h,
+                                              jboolean opaque) {
     (void) env; (void) cls;
     GLWindow *g = (GLWindow *) (intptr_t) ptr;
     if (!g || !g->hasDmaBuf || fd < 0 || importW <= 0 || importH <= 0) return JNI_FALSE;
 
-    EGLint attrs[24];
-    int i = 0;
-    attrs[i++] = EGL_WIDTH;
-    attrs[i++] = importW;
-    attrs[i++] = EGL_HEIGHT;
-    attrs[i++] = importH;
-    attrs[i++] = EGL_LINUX_DRM_FOURCC_EXT;
-    attrs[i++] = fourcc;
-    attrs[i++] = EGL_DMA_BUF_PLANE0_FD_EXT;
-    attrs[i++] = fd;
-    attrs[i++] = EGL_DMA_BUF_PLANE0_OFFSET_EXT;
-    attrs[i++] = offset;
-    attrs[i++] = EGL_DMA_BUF_PLANE0_PITCH_EXT;
-    attrs[i++] = stride;
-    if (g->hasModifiers) {
-        attrs[i++] = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
-        attrs[i++] = modifierLo;
-        attrs[i++] = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;
-        attrs[i++] = modifierHi;
-    }
-    attrs[i++] = EGL_NONE;
-
-    EGLImageKHR image = g->createImage(g->display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, (EGLClientBuffer) NULL, attrs);
-    if (image == EGL_NO_IMAGE_KHR) return JNI_FALSE;
-
+    // A client rotates through a few swapchain buffers; importing each plane creates an
+    // EGLImage and texture. Keep them per buffer instead of rebuilding them every frame.
     GLuint tex = 0;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    g->imageTarget(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES) image);
+    for (int i = 0; i < DMABUF_CACHE_SIZE; i++) {
+        if (g->dmabufCache[i].id == cacheId && g->dmabufCache[i].image != EGL_NO_IMAGE_KHR && g->dmabufCache[i].tex) {
+            tex = g->dmabufCache[i].tex;
+            break;
+        }
+    }
+    if (!tex) {
+        EGLint attrs[24];
+        int i = 0;
+        attrs[i++] = EGL_WIDTH;
+        attrs[i++] = importW;
+        attrs[i++] = EGL_HEIGHT;
+        attrs[i++] = importH;
+        attrs[i++] = EGL_LINUX_DRM_FOURCC_EXT;
+        attrs[i++] = fourcc;
+        attrs[i++] = EGL_DMA_BUF_PLANE0_FD_EXT;
+        attrs[i++] = fd;
+        attrs[i++] = EGL_DMA_BUF_PLANE0_OFFSET_EXT;
+        attrs[i++] = offset;
+        attrs[i++] = EGL_DMA_BUF_PLANE0_PITCH_EXT;
+        attrs[i++] = stride;
+        if (g->hasModifiers) {
+            attrs[i++] = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
+            attrs[i++] = modifierLo;
+            attrs[i++] = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;
+            attrs[i++] = modifierHi;
+        }
+        attrs[i++] = EGL_NONE;
+
+        EGLImageKHR image =
+            g->createImage(g->display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, (EGLClientBuffer) NULL, attrs);
+        if (image == EGL_NO_IMAGE_KHR) return JNI_FALSE;
+
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        g->imageTarget(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES) image);
+
+        int slot = g->dmabufNext;
+        g->dmabufNext = (g->dmabufNext + 1) % DMABUF_CACHE_SIZE;
+        if (g->dmabufCache[slot].tex) glDeleteTextures(1, &g->dmabufCache[slot].tex);
+        if (g->dmabufCache[slot].image != EGL_NO_IMAGE_KHR)
+            g->destroyImage(g->display, g->dmabufCache[slot].image);
+        g->dmabufCache[slot].id = cacheId;
+        g->dmabufCache[slot].tex = tex;
+        g->dmabufCache[slot].image = image;
+    }
 
     draw_external(g, tex, x, y, w, h, opaque ? 1 : 0);
-
-    glDeleteTextures(1, &tex);
-    g->destroyImage(g->display, image);
     return JNI_TRUE;
 }
 

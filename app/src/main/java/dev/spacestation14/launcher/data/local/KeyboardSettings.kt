@@ -19,6 +19,8 @@ data class KeyboardSettings(
     val defaultLanguage: String = "en",
     /** Show the microphone key and use Android speech recognition. */
     val voice: Boolean = false,
+    /** Move the small overlay buttons above the keyboard while it is open. */
+    val liftButtons: Boolean = true,
 )
 
 data class KeyboardPalette(
