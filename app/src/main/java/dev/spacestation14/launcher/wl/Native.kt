@@ -68,7 +68,7 @@ object Native {
 
     @JvmStatic external fun glRelease(gl: Long)
 
-    @JvmStatic external fun glBegin(gl: Long, background: Int, rect: IntArray): Boolean
+    @JvmStatic external fun glBegin(gl: Long, background: Int, skipClear: Boolean): Boolean
 
     @JvmStatic external fun glDrawDmabuf(
         gl: Long,
@@ -88,7 +88,41 @@ object Native {
         opaque: Boolean,
     ): Boolean
 
-    @JvmStatic external fun glDrawStore(gl: Long, store: Long, x: Int, y: Int, width: Int, height: Int, opaque: Boolean)
+    /** Draws a PixelStore from a cached per-surface texture; [serial] changes when its pixels are updated. */
+    @JvmStatic external fun glDrawStore(
+        gl: Long,
+        store: Long,
+        cacheId: Long,
+        serial: Long,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        opaque: Boolean,
+    )
 
-    @JvmStatic external fun glEnd(gl: Long)
+    /**
+     * Uploads a wl_shm buffer directly from the guest's mapped pool (BGRA/XRGB bytes)
+     * into a cached per-surface texture, swizzling the channels in the shader.
+     * [serial] identifies the frame buffer; the cached texture is reused while it matches.
+     */
+    @JvmStatic external fun glDrawShm(
+        gl: Long,
+        cacheId: Long,
+        serial: Long,
+        pixels: Long,
+        offset: Int,
+        stride: Int,
+        format: Int,
+        width: Int,
+        height: Int,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        opaque: Boolean,
+    ): Boolean
+
+    /** Presents the frame; the rect (top-left origin) is the region whose pixels changed. */
+    @JvmStatic external fun glEnd(gl: Long, x: Int, y: Int, width: Int, height: Int)
 }

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.speech.RecognizerIntent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -14,6 +15,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -74,6 +81,8 @@ import dev.spacestation14.launcher.wl.WaylandOutput
 import dev.spacestation14.launcher.wl.WlServer
 import dev.spacestation14.launcher.wl.WlWindowView
 import dev.spacestation14.launcher.wl.XdgToplevel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -98,6 +107,7 @@ class GameActivity : ComponentActivity() {
             }
         }
         instance = java.lang.ref.WeakReference(this)
+        Log.i("SS14Run", "GameActivity onCreate")
         enableEdgeToEdge()
         applyImmersive()
         intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let { title ->
@@ -187,6 +197,7 @@ class GameActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        Log.i("SS14Run", "GameActivity onDestroy")
         if (instance?.get() === this) instance = null
         super.onDestroy()
     }
@@ -194,10 +205,17 @@ class GameActivity : ComponentActivity() {
     companion object {
         private var instance: java.lang.ref.WeakReference<GameActivity>? = null
 
-        fun start(context: Context, title: String?) {
+        fun start(context: Context, title: String?): Boolean {
             // GameActivity is singleTask, so a repeated start reuses this window (onNewIntent)
             // instead of creating the second identical window the document launch mode produced.
-            context.startActivity(createIntent(context, title))
+            Log.i("SS14Run", "GameActivity.start title=$title")
+            return runCatching {
+                context.startActivity(createIntent(context, title))
+                true
+            }.getOrElse {
+                Log.e("SS14Run", "GameActivity.start failed", it)
+                false
+            }
         }
 
         fun closeActive() {
@@ -293,6 +311,8 @@ private fun WaylandGame(
     var stuck by remember { mutableStateOf(false) }
     // "Tap = right click" latch for the RMB-button mode.
     var rmbArmed by remember { mutableStateOf(false) }
+    // Toggleable Q mode: armed shows a persistent crosshair and playfield taps press Q/й.
+    var qArmed by remember { mutableStateOf(false) }
     val input = remember(wl) { WlInputTarget(wl) }
     DisposableEffect(input, registerVoiceConsumer) {
         registerVoiceConsumer { text -> input.paste(text) }
@@ -300,9 +320,65 @@ private fun WaylandGame(
     }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val (internalW, internalH) = WaylandOutput.sizeOf(resolution)
+    val nativeSize = remember(context) {
+        val (sw, sh) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = context.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
+            b.width() to b.height()
+        } else {
+            val dm = context.resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
+        }
+        if (sw > 0 && sh > 0) maxOf(sw, sh) to minOf(sw, sh) else null
+    }
+    val (internalW, internalH) = WaylandOutput.sizeOf(resolution, nativeSize)
+    val scope = rememberCoroutineScope()
+    var crosshair by remember { mutableStateOf<Offset?>(null) }
     val view = remember { WlWindowView(context, wl) }
     var fps by remember { mutableIntStateOf(0) }
+    val crosshairPulse = remember { Animatable(1f) }
+
+    fun pulseCrosshair() {
+        scope.launch {
+            crosshairPulse.stop()
+            crosshairPulse.snapTo(0.55f)
+            crosshairPulse.animateTo(1.25f, tween(110))
+            crosshairPulse.animateTo(
+                1f,
+                spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
+    fun dropAtPoint(pos: Offset) {
+        // pos is in game-surface (internal resolution) pixels; move the cursor there and press Q.
+        val fx = (pos.x / internalW.coerceAtLeast(1)).coerceIn(0f, 0.999f)
+        val fy = (pos.y / internalH.coerceAtLeast(1)).coerceIn(0f, 0.999f)
+        crosshair = Offset(fx, fy)
+        pulseCrosshair()
+        scope.launch {
+            input.movePointer(fx, fy)
+            delay(45)
+            input.key(GameKeys.Q, true)
+            delay(25)
+            input.key(GameKeys.Q, false)
+        }
+    }
+
+    fun setQArmed(armed: Boolean) {
+        qArmed = armed
+        if (armed) {
+            val fx = 0.5f
+            val fy = 0.5f
+            crosshair = Offset(fx, fy)
+            scope.launch { input.movePointer(fx, fy) }
+            pulseCrosshair()
+        } else {
+            crosshair = null
+        }
+    }
 
     DisposableEffect(view, fpsCounter) {
         if (fpsCounter) {
@@ -330,7 +406,12 @@ private fun WaylandGame(
     DisposableEffect(wl) {
         val listener: (XdgToplevel?) -> Unit = { w ->
             window = w
-            if (w != null) wl.server.input.setKeyboardFocus(w.surface)
+            if (w != null) {
+                wl.server.input.setKeyboardFocus(w.surface)
+            } else {
+                qArmed = false
+                crosshair = null
+            }
         }
         wl.addListener(listener)
         wl.start()
@@ -349,167 +430,221 @@ private fun WaylandGame(
             modifier = Modifier
                 .fillMaxHeight()
                 .aspectRatio(internalW.toFloat() / internalH.toFloat())
-                .pointerInput(window?.surface, rmbMode, rmbIntervalMs, scrollEmulation, rmbArmed) {
+                .pointerInput(window?.surface, rmbMode, rmbIntervalMs, scrollEmulation, rmbArmed, qArmed, internalW, internalH) {
                     val factor = if (size.width > 0) internalW.toFloat() / size.width else 1f
                     val slop = viewConfiguration.touchSlop
                     val wheelStep = 40.dp.toPx()
-                    awaitPointerEventScope {
-                        var mode = 0 // 0 idle, 1 = LMB, 2 = RMB, 3 = pending double-tap RMB
-                        var lastUp = 0L
-                        var lastPos = Offset.Zero
-                        var pendingDown = Offset.Zero
-                        // Two-finger gesture: 1 = undecided, 2 = RMB drag, 3 = wheel scroll.
-                        var gesture = 0
-                        var scrollAccum = 0f
-                        var scrollLastY = 0f
-                        var lastCentroid = Offset.Zero
-                        var suppressSingle = false
-                        val starts = HashMap<Long, Offset>()
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val pressed = event.changes.filter { it.pressed }
-                            if (pressed.size >= 2) {
-                                suppressSingle = false
-                                if (gesture == 0) {
-                                    starts.clear()
-                                    pressed.forEach { starts[it.id.value] = it.position }
-                                    gesture = 1
-                                    scrollAccum = 0f
-                                    // Two fingers are never a click: cancel a pending left press.
-                                    if (mode == 1) wl.server.input.pointerButton(BTN_LEFT, false)
-                                    if (mode == 2) wl.server.input.pointerButton(BTN_RIGHT, false)
-                                    mode = 0
-                                }
-                                lastCentroid = centroid(pressed) * factor
-                                val moved = pressed.maxOf { c ->
-                                    (c.position - (starts[c.id.value] ?: c.position)).getDistance()
-                                }
-                                val leastMoved = pressed.minOf { c ->
-                                    (c.position - (starts[c.id.value] ?: c.position)).getDistance()
-                                }
-                                when (gesture) {
-                                    1 -> if (moved > slop * 1.5f) {
-                                        // A pinned finger barely moves: distinguish a wheel scroll
-                                        // from two fingers dragging together (right button held).
-                                        if (scrollEmulation && leastMoved < slop * 0.5f) {
-                                            // One finger pinned, the other sweeps: mouse wheel.
-                                            gesture = 3
-                                            val mover = pressed.maxBy { c ->
-                                                (c.position - (starts[c.id.value] ?: c.position)).getDistance()
-                                            }
-                                            scrollLastY = mover.position.y
-                                            pointerAt(window, wl, lastCentroid)
-                                        } else {
-                                            gesture = 2
-                                            pointerAt(window, wl, lastCentroid)
-                                            wl.server.input.pointerButton(BTN_RIGHT, true)
-                                            mode = 2
-                                        }
-                                    }
-                                    2 -> pointerAt(window, wl, lastCentroid)
-                                    3 -> {
-                                        val mover = pressed.maxBy { c ->
-                                            (c.position - (starts[c.id.value] ?: c.position)).getDistance()
-                                        }
-                                        scrollAccum += mover.position.y - scrollLastY
-                                        scrollLastY = mover.position.y
-                                        pointerAt(window, wl, mover.position * factor)
-                                        val notches = (scrollAccum / wheelStep).toInt()
-                                        if (notches != 0) {
-                                            scrollAccum -= notches * wheelStep
-                                            // Natural scrolling: dragging down shows content above.
-                                            val dir = if (notches > 0) -1 else 1
-                                            repeat(abs(notches).coerceAtMost(3)) {
-                                                wl.server.input.pointerAxis(0f, dir.toFloat(), 0, dir)
-                                            }
-                                        }
-                                    }
-                                }
-                                pressed.forEach { it.consume() }
-                            } else {
-                                if (gesture == 2 && pressed.isNotEmpty()) {
-                                    // One finger lifted during a right-button drag: keep the
-                                    // button held and follow the finger that is still down.
-                                    pointerAt(window, wl, centroid(pressed) * factor)
-                                    event.changes.forEach { it.consume() }
-                                } else if (gesture != 0) {
-                                    // End of a two-finger gesture. An unmoved tap is a right click.
-                                    if (gesture == 1) {
-                                        pointerAt(window, wl, lastCentroid)
-                                        wl.server.input.pointerButton(BTN_RIGHT, true)
-                                        wl.server.input.pointerButton(BTN_RIGHT, false)
-                                    }
-                                    if (mode == 2) wl.server.input.pointerButton(BTN_RIGHT, false)
-                                    mode = 0
-                                    gesture = 0
-                                    // Ignore the finger that is still down until it lifts.
-                                    suppressSingle = pressed.isNotEmpty()
-                                    event.changes.forEach { it.consume() }
-                                } else if (mode == 3 && pressed.isEmpty()) {
-                                    // Second tap inside the double-tap interval released without
-                                    // moving: that is the right click.
-                                    pointerAt(window, wl, lastPos)
-                                    wl.server.input.pointerButton(BTN_RIGHT, true)
-                                    wl.server.input.pointerButton(BTN_RIGHT, false)
-                                    lastUp = SystemClock.uptimeMillis()
-                                    mode = 0
+                    fun moveTo(pos: Offset) {
+                        pointerAt(window, wl, pos)
+                        if (crosshair != null) {
+                            crosshair = Offset(
+                                (pos.x / internalW).coerceIn(0f, 1f),
+                                (pos.y / internalH).coerceIn(0f, 1f)
+                            )
+                        }
+                    }
+                    coroutineScope {
+                        val jobScope = this
+                        awaitPointerEventScope {
+                            // 0 idle, 1 LMB down, 2 RMB down, 3 single-tap candidate.
+                            var mode = 0
+                            var lastPos = Offset.Zero
+                            var candidateStart = Offset.Zero
+                            var candidateDown = 0L
+                            var pendingClick: Job? = null
+
+                            fun cancelPendingClick() {
+                                pendingClick?.cancel()
+                                pendingClick = null
+                            }
+
+                            fun clickLeft(pos: Offset) {
+                                moveTo(pos)
+                                wl.server.input.pointerButton(BTN_LEFT, true)
+                                wl.server.input.pointerButton(BTN_LEFT, false)
+                            }
+
+                            // Two-finger gesture: 1 = undecided, 2 = RMB drag, 3 = wheel scroll.
+                            var gesture = 0
+                            var scrollAccum = 0f
+                            var scrollLastY = 0f
+                            var scrollFinger = -1L
+                            var lastCentroid = Offset.Zero
+                            var suppressSingle = false
+                            val starts = HashMap<Long, Offset>()
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.size >= 2) {
                                     suppressSingle = false
-                                    event.changes.forEach { it.consume() }
-                                } else if (pressed.size == 1) {
-                                    val c = pressed[0]
-                                    val pos = c.position * factor
-                                    lastPos = pos
-                                    when {
-                                        suppressSingle -> c.consume()
-                                        mode == 0 -> {
-                                            val now = SystemClock.uptimeMillis()
-                                            pointerAt(window, wl, pos)
-                                            val quickSecondTap = rmbMode != "button" && now - lastUp < rmbIntervalMs
-                                            val armedButton = rmbMode == "button" && rmbArmed
-                                            if (armedButton) {
+                                    if (gesture == 0) {
+                                        cancelPendingClick()
+                                        starts.clear()
+                                        pressed.forEach { starts[it.id.value] = it.position }
+                                        gesture = 1
+                                        scrollAccum = 0f
+                                        // Two fingers are never a click: cancel a pending press.
+                                        if (mode == 1) wl.server.input.pointerButton(BTN_LEFT, false)
+                                        if (mode == 2) wl.server.input.pointerButton(BTN_RIGHT, false)
+                                        mode = 0
+                                    }
+                                    lastCentroid = centroid(pressed) * factor
+                                    fun distanceFromStart(c: androidx.compose.ui.input.pointer.PointerInputChange) =
+                                        (c.position - (starts[c.id.value] ?: c.position)).getDistance()
+                                    val moved = pressed.maxOf { distanceFromStart(it) }
+                                    val leastMoved = pressed.minOf { distanceFromStart(it) }
+                                    when (gesture) {
+                                        1 -> if (moved > slop * 1.2f) {
+                                            val mover = pressed.maxBy { distanceFromStart(it) }
+                                            val moverStart = starts[mover.id.value] ?: mover.position
+                                            val moverDelta = mover.position - moverStart
+                                            // Fingers jitter while "pinned", so compare the two
+                                            // fingers' motion instead of requiring the still
+                                            // finger to stay within a tiny absolute threshold.
+                                            val otherPinned = leastMoved < slop * 1.1f ||
+                                                leastMoved < moved * 0.55f
+                                            val verticalSwipe = abs(moverDelta.y) >= abs(moverDelta.x) * 0.8f &&
+                                                abs(moverDelta.y) > slop * 0.8f
+                                            // A pinned finger + a vertical sweep of the other:
+                                            // mouse wheel. Both fingers moving together is RMB drag.
+                                            if (scrollEmulation && otherPinned && verticalSwipe) {
+                                                gesture = 3
+                                                scrollFinger = mover.id.value
+                                                scrollAccum = 0f
+                                                scrollLastY = moverStart.y
+                                                moveTo(lastCentroid)
+                                            } else {
+                                                gesture = 2
+                                                moveTo(lastCentroid)
                                                 wl.server.input.pointerButton(BTN_RIGHT, true)
                                                 mode = 2
-                                            } else if (quickSecondTap) {
-                                                // Do not press RMB yet: a drag that starts right after
-                                                // a tap must still be a left-button drag.
-                                                pendingDown = c.position
-                                                mode = 3
-                                            } else {
-                                                wl.server.input.pointerButton(BTN_LEFT, true)
-                                                mode = 1
                                             }
-                                            c.consume()
                                         }
-                                        mode == 3 -> {
-                                            if ((c.position - pendingDown).getDistance() > slop * 1.5f) {
-                                                pointerAt(window, wl, pos)
-                                                wl.server.input.pointerButton(BTN_LEFT, true)
-                                                mode = 1
-                                            } else {
-                                                pointerAt(window, wl, pos)
+                                        2 -> moveTo(lastCentroid)
+                                        3 -> {
+                                            // Stay with the finger that started the scroll even if
+                                            // the pinned finger drifts more later on.
+                                            val mover = pressed.firstOrNull { it.id.value == scrollFinger }
+                                                ?: pressed.maxBy { distanceFromStart(it) }
+                                            scrollAccum += mover.position.y - scrollLastY
+                                            scrollLastY = mover.position.y
+                                            moveTo(mover.position * factor)
+                                            val notches = (scrollAccum / wheelStep).toInt()
+                                            if (notches != 0) {
+                                                scrollAccum -= notches * wheelStep
+                                                // Natural scrolling: dragging down shows content above.
+                                                val dir = if (notches > 0) -1 else 1
+                                                repeat(abs(notches).coerceAtMost(3)) {
+                                                    wl.server.input.pointerAxis(0f, dir.toFloat(), 0, dir)
+                                                }
                                             }
-                                            c.consume()
-                                        }
-                                        else -> {
-                                            pointerAt(window, wl, pos)
-                                            c.consume()
                                         }
                                     }
+                                    pressed.forEach { it.consume() }
                                 } else {
-                                    when (mode) {
-                                        1 -> wl.server.input.pointerButton(BTN_LEFT, false)
-                                        2 -> wl.server.input.pointerButton(BTN_RIGHT, false)
-                                        3 -> {
-                                            pointerAt(window, wl, lastPos)
+                                    if (gesture == 2 && pressed.isNotEmpty()) {
+                                        // One finger lifted during a right-button drag: keep the
+                                        // button held and follow the finger that is still down.
+                                        moveTo(centroid(pressed) * factor)
+                                        event.changes.forEach { it.consume() }
+                                    } else if (gesture != 0) {
+                                        // End of a two-finger gesture. An unmoved tap is a right click.
+                                        if (gesture == 1) {
+                                            moveTo(lastCentroid)
                                             wl.server.input.pointerButton(BTN_RIGHT, true)
                                             wl.server.input.pointerButton(BTN_RIGHT, false)
                                         }
-                                    }
-                                    if (mode != 0) {
-                                        lastUp = SystemClock.uptimeMillis()
+                                        if (mode == 2) wl.server.input.pointerButton(BTN_RIGHT, false)
                                         mode = 0
+                                        gesture = 0
+                                        // Ignore the finger that is still down until it lifts.
+                                        suppressSingle = pressed.isNotEmpty()
+                                        event.changes.forEach { it.consume() }
+                                    } else if (pressed.isEmpty()) {
+                                        when (mode) {
+                                            1 -> wl.server.input.pointerButton(BTN_LEFT, false)
+                                            2 -> wl.server.input.pointerButton(BTN_RIGHT, false)
+                                            3 -> {
+                                                if (qArmed) {
+                                                    // Q mode: tap moves the cursor there and presses Q/й.
+                                                    dropAtPoint(lastPos)
+                                                } else {
+                                                    // Single tap: wait out the double-tap interval before
+                                                    // clicking LMB so a second tap can still become RMB
+                                                    // without ever emitting a left click.
+                                                    val held = SystemClock.uptimeMillis() - candidateDown
+                                                    if (held >= rmbIntervalMs) {
+                                                        clickLeft(lastPos)
+                                                    } else {
+                                                        cancelPendingClick()
+                                                        val pos = lastPos
+                                                        pendingClick = jobScope.launch {
+                                                            delay(rmbIntervalMs.toLong())
+                                                            clickLeft(pos)
+                                                            pendingClick = null
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (mode != 0) {
+                                            mode = 0
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                        suppressSingle = false
+                                    } else if (pressed.size == 1) {
+                                        val c = pressed[0]
+                                        val pos = c.position * factor
+                                        lastPos = pos
+                                        if (suppressSingle) {
+                                            c.consume()
+                                        } else if (mode == 0) {
+                                            if (pendingClick != null) {
+                                                // Second tap inside the interval: press RMB right
+                                                // away. Holding and dragging is an RMB drag;
+                                                // releasing is a right click. No LMB event is sent.
+                                                cancelPendingClick()
+                                                moveTo(pos)
+                                                wl.server.input.pointerButton(BTN_RIGHT, true)
+                                                mode = 2
+                                            } else {
+                                                moveTo(pos)
+                                                if (qArmed) {
+                                                    candidateStart = c.position
+                                                    candidateDown = SystemClock.uptimeMillis()
+                                                    mode = 3
+                                                } else if (rmbMode == "button") {
+                                                    if (rmbArmed) {
+                                                        wl.server.input.pointerButton(BTN_RIGHT, true)
+                                                        mode = 2
+                                                    } else {
+                                                        wl.server.input.pointerButton(BTN_LEFT, true)
+                                                        mode = 1
+                                                    }
+                                                } else {
+                                                    candidateStart = c.position
+                                                    candidateDown = SystemClock.uptimeMillis()
+                                                    mode = 3
+                                                }
+                                            }
+                                            c.consume()
+                                        } else if (mode == 3) {
+                                            if (!qArmed && (c.position - candidateStart).getDistance() > slop * 1.5f) {
+                                                // Moved past tap slop: start a left-button drag at
+                                                // the original touch point.
+                                                moveTo(candidateStart * factor)
+                                                wl.server.input.pointerButton(BTN_LEFT, true)
+                                                mode = 1
+                                                moveTo(pos)
+                                            } else {
+                                                moveTo(pos)
+                                            }
+                                            c.consume()
+                                        } else {
+                                            moveTo(pos)
+                                            c.consume()
+                                        }
                                     }
-                                    suppressSingle = false
                                 }
                             }
                         }
@@ -517,6 +652,20 @@ private fun WaylandGame(
                 }
         ) {
             AndroidView(modifier = Modifier.fillMaxSize(), factory = { view })
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val c = crosshair ?: return@Canvas
+                val center = Offset(size.width * c.x, size.height * c.y)
+                val pulse = crosshairPulse.value
+                val arm = 14.dp.toPx() * pulse
+                val radius = 10.dp.toPx() * pulse
+                val stroke = 2.dp.toPx()
+                val color = Color.White.copy(alpha = 0.9f)
+                drawCircle(color = color, radius = radius, center = center, style = Stroke(width = stroke))
+                drawLine(color, center - Offset(arm, 0f), center + Offset(arm, 0f), strokeWidth = stroke)
+                drawLine(color, center - Offset(0f, arm), center + Offset(0f, arm), strokeWidth = stroke)
+                drawCircle(color, radius = 1.5.dp.toPx(), center = center)
+            }
         }
 
         if (window?.surface == null) {
@@ -538,7 +687,13 @@ private fun WaylandGame(
                 rmbButtonVisible = rmbMode == "button",
                 rmbArmed = rmbArmed,
                 onRmbToggle = { rmbArmed = !rmbArmed },
-                handButtonVisible = handButton
+                handButtonVisible = handButton,
+                onSwapHands = {
+                    setQArmed(false)
+                },
+                qButtonVisible = true,
+                qArmed = qArmed,
+                onQToggle = { setQArmed(!qArmed) }
             )
         }
 

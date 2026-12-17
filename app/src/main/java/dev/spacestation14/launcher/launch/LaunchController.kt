@@ -4,6 +4,7 @@ import dev.spacestation14.launcher.data.local.SettingsStore
 import dev.spacestation14.launcher.data.repo.AccountRepository
 import dev.spacestation14.launcher.data.repo.ServerRepository
 import dev.spacestation14.launcher.data.model.ServerAuth
+import dev.spacestation14.launcher.data.model.ServerInfo
 import dev.spacestation14.launcher.Config
 import dev.spacestation14.launcher.i18n.I18n
 import dev.spacestation14.launcher.i18n.Key
@@ -28,7 +29,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class StageState { PENDING, ACTIVE, DONE, ERROR }
 
@@ -93,6 +96,8 @@ class LaunchController(
     val gameStarted = _gameStarted.asStateFlow()
 
     private var job: Job? = null
+    /** Incremented for every start/cancel so a cancelled pipeline can never touch new state. */
+    private var launchGeneration = 0L
     @Volatile private var gameActive = false
     @Volatile private var runningAddress: String? = null
     private var pendingAddress: String? = null
@@ -104,61 +109,76 @@ class LaunchController(
         private set
 
     fun start(address: String, title: String? = null) {
-        if (gameActive) {
-            if (!linuxEnvironment.isGameRunning) {
-                // The client died without cleaning up: start fresh.
-                gameActive = false
-                runningAddress = null
-                beginPipeline(address, title)
-                return
-            }
-            if (address == runningAddress) {
-                // Same server: just bring the running client back to the front.
-                currentTitle = title?.takeIf { it.isNotBlank() } ?: currentTitle
-                openGameActivity()
-            } else {
-                // Different server: stop the old client, then launch the new one.
-                pendingAddress = address
-                pendingTitle = title
-                linuxEnvironment.killGame()
-            }
-            return
-        }
-        if (job?.isActive == true) {
-            // A launch is already in progress: surface its progress overlay again.
-            _state.update { it.copy(active = true) }
-            return
-        }
+        // Every Join tap restarts the whole launch from scratch, even for the same server or
+        // while a previous launch/client is still running.
+        Log.i("SS14Run", "start requested: $address")
+        launchGeneration++
+        _gameStarted.value = 0L
+        linuxEnvironment.requestCancel()
+        job?.cancel()
+        engineManager.cancelActive()
+        linuxEnvironment.killGame()
+        runCatching { dev.spacestation14.launcher.ui.game.GameActivity.closeActive() }
+        pendingAddress = null
+        pendingTitle = null
+        gameActive = false
+        runningAddress = null
+        runCatching { audioBridge?.stop() }
+        audioBridge = null
         beginPipeline(address, title)
     }
 
     private fun beginPipeline(address: String, title: String?) {
         currentTitle = title?.takeIf { it.isNotBlank() } ?: address
         runningAddress = address
-        linuxEnvironment.resetCancel()
-        job = scope.launch { runPipeline(address) }
+        val generation = ++launchGeneration
+        val previous = job
+        _state.value = UiState(
+            active = true,
+            title = currentTitle,
+            stages = defaultStages(I18n.current)
+        )
+        job = scope.launch {
+            // Wait for a just-cancelled pipeline to unwind before clearing its cancel flag and
+            // reusing shared files/network state; otherwise it could race with the new launch.
+            if (previous != null) {
+                previous.cancel()
+                withTimeoutOrNull(4000) { previous.join() }
+            }
+            if (generation != launchGeneration) return@launch
+            linuxEnvironment.resetCancel()
+            lastProgressTime = 0
+            lastProgressFraction = null
+            synchronized(logLock) { pendingLog.clear() }
+            runPipeline(address, generation)
+        }
     }
 
     private fun openGameActivity() {
         runCatching {
+            Log.i("SS14Run", "opening GameActivity")
             appContext.startActivity(
                 dev.spacestation14.launcher.ui.game.GameActivity.createIntent(appContext, currentTitle)
             )
-        }
-    }
-
-    /** Throws if the user pressed Cancel so the pipeline stops at the next stage boundary. */
-    private fun checkCancelled() {
-        if (linuxEnvironment.cancelRequested) throw CancellationException("Cancelled by user")
+        }.onFailure { Log.e("SS14Run", "openGameActivity failed", it) }
     }
 
     fun cancel() {
-        // Actually stop the pipeline: cancel the coroutine, kill a client that already started, and
-        // signal the cooperative checks. Previously only the flag was set and the launch continued.
-        job?.cancel()
-        job = null
-        linuxEnvironment.killGame()
+        // Actually stop the pipeline: invalidate the run, signal cooperative checks and abort
+        // blocking OkHttp calls/processes before cancelling the coroutine. Leave job referenced
+        // so the next launch can wait for this one to fully unwind.
+        launchGeneration++
+        _gameStarted.value = 0L
         linuxEnvironment.requestCancel()
+        job?.cancel()
+        engineManager.cancelActive()
+        linuxEnvironment.killGame()
+        pendingAddress = null
+        pendingTitle = null
+        gameActive = false
+        runningAddress = null
+        runCatching { audioBridge?.stop() }
+        audioBridge = null
         _state.update {
             it.copy(
                 active = true,
@@ -173,13 +193,15 @@ class LaunchController(
 
     private fun bringLauncherToFront() {
         runCatching {
+            Log.i("SS14Run", "bringing launcher to front")
+            // MainActivity is singleTask, so NEW_TASK reuses its existing task instead of
+            // stacking duplicate MainActivity instances (which previously left a stale splash
+            // screen and a broken task).
             val intent = Intent(appContext, MainActivity::class.java).addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             )
             appContext.startActivity(intent)
-        }
+        }.onFailure { Log.e("SS14Run", "bringLauncherToFront failed", it) }
     }
 
     fun dismiss() {
@@ -277,22 +299,69 @@ class LaunchController(
         _state.update { it.copy(fraction = fraction) }
     }
 
-    private suspend fun runPipeline(address: String) {
+    private suspend fun runPipeline(address: String, generation: Long) {
         val settings = settingsStore.current()
         I18n.setLanguage(settings.language)
         val s = I18n.current
         // Private-fork CDNs answer 401 without HTTP Basic credentials; the user saves them in Options.
         linuxEnvironment.setContentAuth(settings.contentUser, settings.contentPass)
+        val logLine: (String) -> Unit = { line -> if (generation == launchGeneration) append(line) }
+        val onProgress: (Long, Long) -> Unit = { downloaded, total ->
+            if (generation == launchGeneration) progress(downloaded, total)
+        }
+        fun ensureActive() {
+            if (generation != launchGeneration || linuxEnvironment.cancelRequested) {
+                throw CancellationException("Cancelled by user")
+            }
+        }
         _state.value = UiState(active = true, stages = defaultStages(s))
         // Set when the client dies on its own while its window is up, so the finally block keeps
         // that window (showing the reason) instead of jumping back to the launcher.
         var crashedExit = false
         try {
             setStage(0, s[Key.STAGE_SERVER_INFO])
-            checkCancelled()
+            ensureActive()
             val hubUrl = settings.hubUrl
-            val info = serverRepository.serverInfo(hubUrl, address)
-                ?: throw IOException(s[Key.ERR_NO_SERVER_INFO])
+            // Retry transient hub failures a few times before failing the launch.
+            var fetchedInfo: ServerInfo? = null
+            var lastInfoError: Exception? = null
+            for (attempt in 0 until 3) {
+                ensureActive()
+                try {
+                    fetchedInfo = serverRepository.serverInfo(hubUrl, address)
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastInfoError = e
+                    logLine(s[Key.LOG_SERVER_INFO_RETRY].format(e.message ?: e.javaClass.simpleName))
+                    if (attempt < 2) {
+                        ensureActive()
+                        delay(1500)
+                    }
+                }
+            }
+            var info: ServerInfo = fetchedInfo
+                ?: throw (lastInfoError ?: IOException(s[Key.ERR_NO_SERVER_INFO]))
+            var waitingLogged = false
+            while (info.build?.engineVersion.isNullOrBlank()) {
+                if (!waitingLogged) {
+                    logLine(s[Key.LOG_WAITING_ENGINE_VERSION])
+                    waitingLogged = true
+                }
+                ensureActive()
+                delay(1500)
+                ensureActive()
+                try {
+                    info = serverRepository.serverInfo(hubUrl, address)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A dropped Wi-Fi packet must not abort the wait for the server's engine
+                    // version; keep polling like the official launcher does.
+                    logLine(s[Key.LOG_SERVER_INFO_RETRY].format(e.message ?: e.javaClass.simpleName))
+                }
+            }
             val connect = info.connectAddress?.takeIf { it.isNotBlank() } ?: address
             val build = info.build
             val account = runCatching { accountRepository.current() }.getOrNull()
@@ -312,10 +381,10 @@ class LaunchController(
                 ?: build?.takeIf { it.acz }?.let { "${apiBase}client.zip" }
             val manifestHash = build?.manifestHash?.takeIf { it.isNotBlank() }
                 ?: build?.hash?.takeIf { it.isNotBlank() }
-            val engineVersion = build?.engineVersion
+            val engineVersion = build?.engineVersion?.takeIf { it.isNotBlank() }
                 ?: throw IOException(s[Key.ERR_NO_ENGINE_VERSION])
-            append(s[Key.LOG_SERVER_LINE].format(address))
-            append(s[Key.LOG_ENGINE_LINE].format(engineVersion, build?.forkId ?: "?"))
+            logLine(s[Key.LOG_SERVER_LINE].format(address))
+            logLine(s[Key.LOG_ENGINE_LINE].format(engineVersion, build?.forkId ?: "?"))
 
             val env = linuxEnvironment
             val distro = DistroKind.UBUNTU_2404
@@ -328,59 +397,66 @@ class LaunchController(
                     .substringBefore('?')
                     .substringBefore(':')
                 if (host.isNotBlank() && !host.isNumericHost()) {
-                    append(s[Key.LOG_DNS_CHECK].format(host))
+                    logLine(s[Key.LOG_DNS_CHECK].format(host))
                     runCatching {
-                        env.exec(listOf("/bin/sh", "-c", "getent hosts $host"), ::append)
+                        // Bound the lookup: a broken guest resolver must not hang the pipeline.
+                        env.exec(listOf("/bin/sh", "-c", "timeout 8 getent hosts $host"), logLine)
                     }
                 }
             }
 
             setStage(1, s[Key.STAGE_PROOT])
-            checkCancelled()
-            if (!env.isProotInstalled()) env.installProot(::append) else append(s[Key.LOG_PROOT_INSTALLED])
+            ensureActive()
+            if (!env.isProotInstalled()) env.installProot(logLine) else logLine(s[Key.LOG_PROOT_INSTALLED])
 
             setStage(2, s[Key.STAGE_ROOTFS])
-            checkCancelled()
+            ensureActive()
             if (!env.isRootfsInstalled()) {
-                env.installDistro(distro, false, ::progress, ::append)
+                env.installDistro(distro, false, onProgress, logLine)
             } else {
-                append(s[Key.LOG_ROOTFS_INSTALLED])
+                logLine(s[Key.LOG_ROOTFS_INSTALLED])
             }
 
             setStage(3, s[Key.STAGE_PACKAGES])
-            checkCancelled()
-            env.installPackages(distro, ::append)
+            ensureActive()
+            env.installPackages(distro, logLine)
 
             setStage(4, s[Key.STAGE_GPU])
-            checkCancelled()
+            ensureActive()
             val gpu = GpuDetector.detect()
-            env.configureGpu(gpu, ::append)
+            env.configureGpu(gpu, logLine)
             // Renderer choice is independent of performance mode: performance mode only drops
             // audio/effects, so a device with a good GPU keeps it.
             val wantGpu = settings.gpuAcceleration && gpu.driver != GpuDriver.SOFTWARE
-            val gpuAccel = if (wantGpu) env.ensureGpuStack(gpu, ::append) else false
+            val gpuAccel = if (wantGpu) env.ensureGpuStack(gpu, logLine) else false
 
             setStage(5, "${s[Key.STAGE_ENGINE]} $engineVersion")
-            checkCancelled()
+            ensureActive()
             val resolved = engineManager.resolve(engineVersion, "linux-arm64")
                 ?: throw IOException(s[Key.ERR_NO_LINUX_ARM64].format(engineVersion))
             val engineDir = engineManager.installDir(resolved.version, resolved.platform)
             if (!engineManager.isInstalled(resolved.version, resolved.platform)) {
-                engineManager.install(resolved, ::progress)
+                engineManager.install(
+                    resolved,
+                    isCancelled = {
+                        generation != launchGeneration || linuxEnvironment.cancelRequested
+                    },
+                    onProgress = onProgress
+                )
             } else {
-                append(s[Key.LOG_ENGINE_CACHED].format(resolved.platform))
+                logLine(s[Key.LOG_ENGINE_CACHED].format(resolved.platform))
             }
 
             setStage(6, s[Key.STAGE_CONTENT])
-            checkCancelled()
+            ensureActive()
             val baseCommand = env.prepareClient(
                 engineDir,
                 manifestUrl,
                 manifestDownloadUrl,
                 manifestHash,
                 downloadUrl,
-                ::progress,
-                ::append
+                onProgress,
+                logLine
             )
             val command = buildString {
                 append(baseCommand)
@@ -410,9 +486,9 @@ class LaunchController(
             runCatching { settingsStore.setLaunchCommand(command) }
 
             setStage(7, s[Key.STAGE_LAUNCH])
-            checkCancelled()
-            append(s[Key.LOG_OUTPUT_MODE].format("Wayland"))
-            append(if (gpuAccel) s[Key.LOG_GPU_ON] else s[Key.LOG_GPU_OFF])
+            ensureActive()
+            logLine(s[Key.LOG_OUTPUT_MODE].format("Wayland"))
+            logLine(if (gpuAccel) s[Key.LOG_GPU_ON] else s[Key.LOG_GPU_OFF])
             try {
                 wlServer.start()
             } catch (e: Exception) {
@@ -421,21 +497,25 @@ class LaunchController(
                 throw IOException("Wayland compositor failed to start: ${e.message}")
             }
             runCatching {
-                val km = linuxEnvironment.ensureKeymap(::append)
+                val km = linuxEnvironment.ensureKeymap(logLine)
                 if (km != null) wlServer.server.input.setKeymap(km)
             }
             val audio = settings.gameAudio
+            var bridge: dev.spacestation14.launcher.audio.AudioBridge? = null
             if (audio) {
-                env.startAudio(::append)
-                audioBridge = dev.spacestation14.launcher.audio.AudioBridge(env.audioFifo).also { it.start() }
+                env.startAudio(logLine)
+                bridge = dev.spacestation14.launcher.audio.AudioBridge(env.audioFifo).also { it.start() }
+                audioBridge = bridge
             }
             gameActive = true
+            val launchEnded = AtomicBoolean(false)
             scope.launch {
                 try {
+                    if (generation != launchGeneration || linuxEnvironment.cancelRequested) return@launch
                     val code = env.launch(
                         commandLine = command,
                         connectUri = connect,
-                        onLine = ::append,
+                        onLine = logLine,
                         authToken = authToken,
                         authPubKey = authPubKey,
                         authServer = authServer,
@@ -446,9 +526,13 @@ class LaunchController(
                         // Must match whether PulseAudio was actually started: pointing OpenAL at a
                         // missing Pulse server made the client abort while loading audio.
                         audio = audio,
-                        performance = settings.performanceMode
+                        performance = settings.performanceMode,
+                        isCancelled = {
+                            generation != launchGeneration || linuxEnvironment.cancelRequested
+                        }
                     )
-                    append(s[Key.LOG_GAME_EXITED].format(code))
+                    if (generation != launchGeneration) return@launch
+                    logLine(s[Key.LOG_GAME_EXITED].format(code))
                     _state.update { it.copy(exitCode = code) }
                     val cancelled = linuxEnvironment.cancelRequested
                     val switching = pendingAddress != null
@@ -468,26 +552,54 @@ class LaunchController(
                         }
                     }
                 } catch (e: Exception) {
-                    append(s[Key.LOG_GAME_ERROR].format(e.message))
-                } finally {
-                    gameActive = false
-                    runningAddress = null
-                    audioBridge?.stop()
-                    audioBridge = null
-                    if (!crashedExit) {
-                        runCatching { dev.spacestation14.launcher.ui.game.GameActivity.closeActive() }
-                        bringLauncherToFront()
+                    if (generation == launchGeneration) {
+                        logLine(s[Key.LOG_GAME_ERROR].format(e.message))
                     }
-                    val nextAddress = pendingAddress
-                    if (nextAddress != null) {
-                        val nextTitle = pendingTitle
-                        pendingAddress = null
-                        pendingTitle = null
-                        beginPipeline(nextAddress, nextTitle)
+                } finally {
+                    launchEnded.set(true)
+                    if (generation == launchGeneration) {
+                        gameActive = false
+                        runningAddress = null
+                        bridge?.stop()
+                        if (audioBridge === bridge) audioBridge = null
+                        if (!crashedExit) {
+                            runCatching { dev.spacestation14.launcher.ui.game.GameActivity.closeActive() }
+                            bringLauncherToFront()
+                        }
+                        val nextAddress = pendingAddress
+                        if (nextAddress != null) {
+                            val nextTitle = pendingTitle
+                            pendingAddress = null
+                            pendingTitle = null
+                            beginPipeline(nextAddress, nextTitle)
+                        }
+                    } else {
+                        bridge?.stop()
+                        if (audioBridge === bridge) audioBridge = null
                     }
                 }
             }
             delay(2500)
+            if (generation != launchGeneration) return
+            // On the very first launch the proot probe can take a few seconds before the client
+            // process exists, so wait for the process (or for the launch to fail/exit) instead of
+            // opening a dead GameActivity window that never shows a game.
+            var waited = 0
+            while (generation == launchGeneration &&
+                !linuxEnvironment.isGameRunning &&
+                !launchEnded.get() &&
+                waited < 15_000
+            ) {
+                delay(200)
+                waited += 200
+            }
+            if (generation != launchGeneration) return
+            if (!linuxEnvironment.isGameRunning) {
+                logLine(s[Key.ERR_CLIENT_EXITED].format(-1))
+                Log.i("SS14Run", "client not running; not opening GameActivity")
+                return
+            }
+            Log.i("SS14Run", "client running; emitting gameStarted")
             _state.update {
                 it.copy(
                     finished = true,
@@ -495,16 +607,15 @@ class LaunchController(
                     stages = it.stages.map { stage -> if (stage.state == StageState.ACTIVE) stage.copy(state = StageState.DONE) else stage }
                 )
             }
-            if (!linuxEnvironment.isGameRunning) {
-                append(s[Key.ERR_CLIENT_EXITED].format(-1))
-            }
             _gameStarted.value = System.currentTimeMillis()
         } catch (e: Exception) {
-            if (linuxEnvironment.cancelRequested) {
-                append(s[Key.LOG_CANCELLED])
+            // A cancelled/superseded pipeline must never overwrite the state of a newer launch.
+            if (generation != launchGeneration) return
+            if (e is CancellationException || linuxEnvironment.cancelRequested) {
+                logLine(s[Key.LOG_CANCELLED])
                 _state.update { it.copy(active = true, finished = true, title = s[Key.TITLE_CANCELLED], error = null) }
             } else {
-                append(s[Key.LOG_ERROR_PREFIX].format(e.message))
+                logLine(s[Key.LOG_ERROR_PREFIX].format(e.message))
                 markError(e.message ?: s[Key.ERR_NO_SERVER_INFO])
             }
         }

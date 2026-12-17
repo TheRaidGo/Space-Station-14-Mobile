@@ -44,6 +44,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.spacestation14.launcher.data.model.NewsItem
 import dev.spacestation14.launcher.data.local.AppSettings
 import dev.spacestation14.launcher.data.model.displayName
+import dev.spacestation14.launcher.data.model.mergeFavoriteMetadata
 import dev.spacestation14.launcher.di.AppContainer
 import dev.spacestation14.launcher.i18n.Key
 import dev.spacestation14.launcher.i18n.LocalStrings
@@ -76,6 +77,7 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val hubUrl = container.settingsStore.current().hubUrl
             container.serverRepository.refresh(hubUrl)
+            container.settingsStore.syncFavoriteEntries(container.serverRepository.servers.value)
             val news = runCatching { container.newsApi.fetch() }.getOrDefault(emptyList()).take(4)
             val ready = container.linuxEnvironment.isReady()
             _state.update { it.copy(news = news, linuxReady = ready, loading = false) }
@@ -98,8 +100,15 @@ fun HomeScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val servers by container.serverRepository.servers.collectAsStateWithLifecycle()
     val settings by container.settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
-    val favoriteServers = remember(servers, settings.favoriteServers) {
-        servers.filter { settings.favoriteServers.contains(it.address) }
+    val liveByAddress = remember(servers) { servers.associateBy { it.address } }
+    val favoriteServers = remember(servers, settings.favoriteEntries) {
+        settings.favoriteEntries.values
+            .map { saved -> liveByAddress[saved.address]?.mergeFavoriteMetadata(saved) ?: saved }
+            .sortedWith(
+                compareByDescending<dev.spacestation14.launcher.data.model.HubServerListEntry> {
+                    liveByAddress.containsKey(it.address)
+                }.thenByDescending { it.statusData.players }
+            )
     }
     val context = LocalContext.current
 
@@ -165,6 +174,8 @@ fun HomeScreen(
         if (favoriteServers.isNotEmpty()) {
             SectionTitle(s[Key.HOME_FAVORITES])
             favoriteServers.forEach { entry ->
+                val isOnline = liveByAddress.containsKey(entry.address)
+                val title = entry.statusData.name?.takeIf { it.isNotBlank() } ?: entry.address
                 Card(
                     onClick = { onOpenServer(entry.address) },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -176,14 +187,15 @@ fun HomeScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                entry.statusData.displayName(),
+                                title,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                entry.address,
+                                if (isOnline) entry.address
+                                else "${entry.address} · ${s[Key.SERVERS_OFFLINE]}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -191,15 +203,15 @@ fun HomeScreen(
                             )
                         }
                         Text(
-                            "${entry.statusData.players}",
+                            if (isOnline) "${entry.statusData.players}" else "—",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Ss14Colors.NanoGold
+                            color = if (isOnline) Ss14Colors.NanoGold else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.width(10.dp))
                         Ss14MiniButton(
                             text = s[Key.HOME_JOIN],
                             onClick = {
-                                container.launchController.start(entry.address, entry.statusData.displayName())
+                                container.launchController.start(entry.address, title)
                             },
                             modifier = Modifier.width(80.dp)
                         )

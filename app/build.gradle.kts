@@ -18,8 +18,8 @@ android {
         applicationId = "dev.spacestation14.launcher"
         minSdk = 26
         targetSdk = 28
-        versionCode = 10
-        versionName = "0.6 BlueSpace"
+        versionCode = 11
+        versionName = "0.7 PurpleHeart"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -36,6 +36,18 @@ android {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
+        }
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            // Use the stable per-user debug keystore explicitly. With XDG_CONFIG_HOME set,
+            // AGP can otherwise create a fresh keystore per environment, breaking in-place
+            // updates of the sideloaded release APK.
+            storeFile = File(System.getProperty("user.home"), ".android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
 

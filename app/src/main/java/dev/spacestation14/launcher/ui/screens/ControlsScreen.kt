@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -400,19 +401,69 @@ private fun DrawScope.drawDoubleTap(t: Float, rmbLabel: String) {
 }
 
 private fun DrawScope.drawHoldDrag(t: Float, rmbLabel: String) {
-    val k = window(t, 0.1f, 0.9f)
-    val c = Offset(size.width / 2f, size.height / 2f)
-    val dx = (-55.dp.toPx()) + (110.dp.toPx() * k)
-    val a = Offset(c.x - 34.dp.toPx() + dx, c.y - 16.dp.toPx() + dx * 0.25f)
-    val b = Offset(c.x + 34.dp.toPx() + dx, c.y + 16.dp.toPx() + dx * 0.25f)
-    val alpha = when {
-        t < 0.08f || t > 0.95f -> 0f
-        else -> 1f
+    val c = Offset(size.width / 2f, size.height / 2f - 6.dp.toPx())
+    val from = Offset(c.x - 64.dp.toPx(), c.y + 10.dp.toPx())
+    val to = Offset(c.x + 54.dp.toPx(), c.y - 8.dp.toPx())
+
+    // First tap: touch down and lift.
+    val firstAlpha = when {
+        t < 0.06f || t > 0.19f -> 0f
+        t < 0.08f -> (t - 0.06f) / 0.02f
+        t < 0.16f -> 1f
+        else -> (0.19f - t) / 0.03f
+    }.coerceIn(0f, 1f)
+    ring(from, window(t, 0.05f, 0.27f), 38.dp.toPx())
+    if (firstAlpha > 0f) finger(from, firstAlpha, 14.dp.toPx())
+
+    // Second tap: press and keep the finger held while dragging.
+    val secondStart = 0.24f
+    val dragK = window(t, 0.38f, 0.82f)
+    val eased = dragK * dragK * (3f - 2f * dragK)
+    val fingerPos = Offset(from.x + (to.x - from.x) * eased, from.y + (to.y - from.y) * eased)
+    val secondAlpha = when {
+        t < secondStart -> 0f
+        t < secondStart + 0.04f -> (t - secondStart) / 0.04f
+        t <= 0.86f -> 1f
+        else -> (0.92f - t) / 0.06f
+    }.coerceIn(0f, 1f)
+    ring(from, window(t, secondStart, secondStart + 0.22f), 38.dp.toPx())
+
+    // The dragged item follows the held finger while the right button is down.
+    if (dragK > 0f && secondAlpha > 0f) {
+        val box = 26.dp.toPx()
+        val half = box / 2f
+        drawLine(accent.copy(alpha = 0.35f * secondAlpha), from, fingerPos, strokeWidth = 2.dp.toPx())
+        drawRoundRect(
+            accent.copy(alpha = 0.2f * secondAlpha),
+            topLeft = Offset(fingerPos.x - half, fingerPos.y - half),
+            size = Size(box, box),
+            cornerRadius = CornerRadius(6.dp.toPx())
+        )
+        drawRoundRect(
+            accent.copy(alpha = 0.85f * secondAlpha),
+            topLeft = Offset(fingerPos.x - half, fingerPos.y - half),
+            size = Size(box, box),
+            cornerRadius = CornerRadius(6.dp.toPx()),
+            style = Stroke(2.dp.toPx())
+        )
     }
-    ring(a, window(t, 0.08f, 0.3f), 40.dp.toPx())
-    finger(a, alpha)
-    finger(b, alpha)
-    label(rmbLabel, c.x, c.y + 62.dp.toPx(), 11.dp.toPx(), accent)
+    if (secondAlpha > 0f) finger(fingerPos, secondAlpha, 14.dp.toPx())
+
+    // Release ripple at the drop point.
+    ring(to, window(t, 0.86f, 0.99f), 34.dp.toPx())
+
+    // The RMB badge lights up from the second tap until the finger lifts.
+    val active = t in secondStart..0.9f
+    val badgeW = 54.dp.toPx()
+    val badgeH = 22.dp.toPx()
+    val badgeCenter = Offset(c.x, size.height - 16.dp.toPx())
+    drawRoundRect(
+        if (active) accent.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.12f),
+        topLeft = Offset(badgeCenter.x - badgeW / 2f, badgeCenter.y - badgeH / 2f),
+        size = Size(badgeW, badgeH),
+        cornerRadius = CornerRadius(11.dp.toPx())
+    )
+    label(rmbLabel, badgeCenter.x, badgeCenter.y, 10.dp.toPx(), if (active) Color(0xFF161616) else Color.White)
 }
 
 /**
@@ -502,7 +553,7 @@ private fun DrawScope.drawJoystick(t: Float) {
 }
 
 private fun DrawScope.drawKeyboard(t: Float) {
-    val button = Offset(size.width / 2f + 62.dp.toPx(), size.height / 2f - 18.dp.toPx())
+    val button = Offset(size.width / 2f, size.height / 2f - 36.dp.toPx())
     val r = 26.dp.toPx()
     val press = wave(t, 0.35f, 0.7f)
     drawCircle(Color.White.copy(alpha = 0.14f + 0.2f * press), r, button)
@@ -520,23 +571,78 @@ private fun DrawScope.drawKeyboard(t: Float) {
     finger(button, a, 14.dp.toPx())
     val up = window(t, 0.6f, 0.9f)
     if (up > 0f) {
-        val h = 54.dp.toPx() * up
+        val panelH = 78.dp.toPx()
+        val h = panelH * up
+        val top = size.height - h
+        val left = 18.dp.toPx()
+        val right = size.width - 18.dp.toPx()
+        val panelCorner = CornerRadius(10.dp.toPx())
         drawRoundRect(
             Color.White.copy(alpha = 0.10f),
-            topLeft = Offset(18.dp.toPx(), size.height - h),
-            size = Size(size.width - 36.dp.toPx(), h),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx())
+            topLeft = Offset(left, top),
+            size = Size(right - left, panelH),
+            cornerRadius = panelCorner
         )
-        var x = 26.dp.toPx()
-        val keyW = (size.width - 52.dp.toPx()) / 10f
-        repeat(10) {
+        drawRoundRect(
+            Color.White.copy(alpha = 0.14f),
+            topLeft = Offset(left, top),
+            size = Size(right - left, panelH),
+            cornerRadius = panelCorner,
+            style = Stroke(1.dp.toPx())
+        )
+
+        val pad = 5.dp.toPx()
+        val innerW = right - left - pad * 2f
+        val gap = 2.dp.toPx()
+
+        // F1-F12 row, matching the in-game keyboard.
+        val fRowH = 13.dp.toPx()
+        val fTop = top + pad
+        val fKeyW = (innerW - gap * 11f) / 12f
+        for (i in 0 until 12) {
+            val x = left + pad + i * (fKeyW + gap)
+            drawRoundRect(
+                accent.copy(alpha = 0.30f),
+                topLeft = Offset(x, fTop),
+                size = Size(fKeyW, fRowH),
+                cornerRadius = CornerRadius(2.dp.toPx())
+            )
+            label("F${i + 1}", x + fKeyW / 2f, fTop + fRowH / 2f, 7.dp.toPx(), Color.White)
+        }
+
+        var rowTop = fTop + fRowH + gap
+        val rowH = 11.dp.toPx()
+        repeat(3) { rowIndex ->
+            val indent = if (rowIndex == 1) innerW * 0.06f else 0f
+            val rowW = innerW - indent * 2f
+            val keys = 10
+            val keyW = (rowW - gap * (keys - 1)) / keys
+            var x = left + pad + indent
+            repeat(keys) {
+                drawRoundRect(
+                    Color.White.copy(alpha = 0.20f),
+                    topLeft = Offset(x, rowTop),
+                    size = Size(keyW, rowH),
+                    cornerRadius = CornerRadius(3.dp.toPx())
+                )
+                x += keyW + gap
+            }
+            rowTop += rowH + gap
+        }
+
+        // Bottom row: shift, comma, space, dot, enter.
+        val bottomSpecs = floatArrayOf(1.2f, 1f, 4f, 1f, 1.4f)
+        val usable = innerW - gap * (bottomSpecs.size - 1)
+        var bx = left + pad
+        bottomSpecs.forEach { weight ->
+            val kw = usable * (weight / bottomSpecs.sum())
             drawRoundRect(
                 Color.White.copy(alpha = 0.22f),
-                topLeft = Offset(x, size.height - h + 8.dp.toPx()),
-                size = Size(keyW * 0.7f, (h - 16.dp.toPx()).coerceAtLeast(1f)),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx())
+                topLeft = Offset(bx, rowTop),
+                size = Size(kw, rowH),
+                cornerRadius = CornerRadius(3.dp.toPx())
             )
-            x += keyW
+            bx += kw + gap
         }
     }
 }

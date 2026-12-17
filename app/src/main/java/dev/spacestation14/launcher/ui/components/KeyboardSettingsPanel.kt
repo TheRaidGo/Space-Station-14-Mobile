@@ -52,7 +52,7 @@ fun KeyboardSettingsPanel(
 
         // Live preview: the same little stage as the gesture guide, but it draws the keyboard so
         // every slider/chip immediately shows what the in-game layout will look like.
-        KeyboardPreview(settings, Modifier.fillMaxWidth().height(150.dp))
+        KeyboardPreview(settings, Modifier.fillMaxWidth().height(165.dp))
         Spacer(Modifier.height(10.dp))
 
         LabeledSlider(s[Key.KB_SIZE], settings.keySize, 70f, 150f, 10) {
@@ -167,9 +167,12 @@ private fun KeyboardPreview(settings: KeyboardSettings, modifier: Modifier = Mod
         Canvas(Modifier.fillMaxSize()) {
             val gap = size.width * 0.006f
             val inner = gap
-            val keyH = (size.height * 0.12f * scale).coerceIn(size.height * 0.055f, size.height * 0.19f)
+            val keyH = (size.height * 0.115f * scale)
+                .coerceIn(size.height * 0.055f, size.height * 0.15f)
+            // Combined F1-F12/toolbar row + three letter rows + bottom row.
+            val compactH = keyH * 0.75f
             val rowCount = 5
-            val panelH = keyH * rowCount + gap * (rowCount + 1)
+            val panelH = compactH + keyH * 4f + gap * (rowCount + 1)
             val panelW = when (settings.oneHanded) {
                 "full" -> size.width - inner * 2
                 else -> size.width * 0.68f
@@ -194,7 +197,8 @@ private fun KeyboardPreview(settings: KeyboardSettings, modifier: Modifier = Mod
             fun drawRow(
                 weights: List<Float>,
                 labels: List<String?> = emptyList(),
-                accentKeys: Set<Int> = emptySet()
+                accentKeys: Set<Int> = emptySet(),
+                rowHeight: Float = keyH
             ) {
                 val totalGap = gap * (weights.size - 1)
                 val unit = ((contentW - totalGap) / weights.sum()).coerceAtLeast(0f)
@@ -205,18 +209,24 @@ private fun KeyboardPreview(settings: KeyboardSettings, modifier: Modifier = Mod
                     drawRoundRect(
                         fill,
                         topLeft = Offset(x, y),
-                        size = Size(keyW, keyH),
+                        size = Size(keyW, rowHeight),
                         cornerRadius = corner
                     )
                     labels.getOrNull(index)?.let { text ->
-                        previewLabel(text, x + keyW / 2f, y + keyH / 2f, keyH * 0.42f)
+                        previewLabel(text, x + keyW / 2f, y + rowHeight / 2f, rowHeight * 0.42f)
                     }
                     x += keyW + gap
                 }
-                y += keyH + gap
+                y += rowHeight + gap
             }
 
-            drawRow(listOf(0.9f, 1f, 1f, 0.7f), listOf("Esc", "Copy", "Paste", "⚙"))
+            // F1-F12 and toolbar keys share one row, matching the in-game keyboard.
+            drawRow(
+                List(12) { 1f } + listOf(1.15f, 1.25f, 1.3f, 0.95f),
+                List(12) { "F${it + 1}" } + listOf("Esc", "Copy", "Paste", "⚙"),
+                accentKeys = (0 until 12).toSet(),
+                rowHeight = compactH
+            )
             drawRow(List(10) { 1f })
             drawRow(List(9) { 1f })
             drawRow(

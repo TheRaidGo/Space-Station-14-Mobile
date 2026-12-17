@@ -65,6 +65,10 @@ class PixelStore(
     var ptr = Native.storeAlloc(width, height)
         private set
 
+    /** Changes whenever the pixels are updated, so the GL texture cache knows to re-upload. */
+    var serial: Long = nextSerial.getAndIncrement()
+        private set
+
     private var damage: IntArray? = null
 
     fun addDamage(
@@ -80,6 +84,7 @@ class PixelStore(
             } else {
                 intArrayOf(minOf(d[0], x), minOf(d[1], y), maxOf(d[2], x + w), maxOf(d[3], y + h))
             }
+        serial = nextSerial.getAndIncrement()
     }
 
     fun takeDamage(): IntArray? = damage.also { damage = null }
@@ -88,6 +93,10 @@ class PixelStore(
     fun free() {
         Native.storeFree(ptr)
         ptr = 0
+    }
+
+    companion object {
+        private val nextSerial = java.util.concurrent.atomic.AtomicLong(1)
     }
 }
 
@@ -119,6 +128,19 @@ class Surface(
     /** The attached dma-buf, when the GPU renderer may import it instead of reading it on the CPU. */
     @Volatile
     internal var dmabuf: DmabufBuffer? = null
+        private set
+
+    /** Direct GPU-upload source for a wl_shm buffer while GPU composition is active. */
+    @Volatile
+    internal var gpuShm: GpuShmBuffer? = null
+        private set
+
+    /** Stable texture-cache identity for this surface. */
+    internal val cacheId: Long = nextSurfaceCacheId.getAndIncrement()
+
+    /** Bumped whenever the visible content changes; GPU damage tracking compares it per frame. */
+    @Volatile
+    var commitSerial = 0L
         private set
 
     var bufferScale = 1
@@ -187,10 +209,14 @@ class Surface(
             val buffer = pendingBuffer?.takeIf { b -> (b as? Resource)?.let { client.objects[it.id] === it } == true }
             pendingBuffer = null
             if (buffer == null) {
-                bufferWidth = 0
-                bufferHeight = 0
-                dmabuf = null
-                replaceStore(null)
+                synchronized(this@Surface) {
+                    bufferWidth = 0
+                    bufferHeight = 0
+                    dmabuf = null
+                    releaseGpuShm()
+                    replaceStore(null)
+                    commitSerial++
+                }
             } else {
                 bufferWidth = buffer.width
                 bufferHeight = buffer.height
@@ -222,34 +248,84 @@ class Surface(
             client.defer {
                 buffer.drop()
                 buffer.release()
-                if (!destroyed && bufferWidth == gpu.width && bufferHeight == gpu.height) {
-                    dmabuf = gpu
-                    replaceStore(null)
+                synchronized(this@Surface) {
+                    if (!destroyed && bufferWidth == gpu.width && bufferHeight == gpu.height) {
+                        dmabuf = gpu
+                        releaseGpuShm()
+                        replaceStore(null)
+                        commitSerial++
+                    }
                 }
                 client.server.contentChanged(this)
             }
             return
         }
-        dmabuf = null
+        if (gpuCompositionActive && buffer is ShmBuffer && buffer.format in 0..1 &&
+            buffer.width > 0 && buffer.height > 0 && buffer.stride == buffer.width * 4
+        ) {
+            // GPU path: keep the pool mapped, and let the GL renderer upload straight from the
+            // guest's shm memory with a shader channel swap. This removes the per-frame CPU
+            // copy/swizzle into a PixelStore; the buffer is released after its GPU upload.
+            buffer.retain()
+            client.defer {
+                var accepted = false
+                synchronized(this@Surface) {
+                    if (!destroyed && bufferWidth == buffer.width && bufferHeight == buffer.height) {
+                        val next = GpuShmBuffer(
+                            buffer, buffer.width, buffer.height, buffer.offset, buffer.stride,
+                            buffer.format, buffer.pool
+                        )
+                        val old = gpuShm
+                        gpuShm = next
+                        dmabuf = null
+                        replaceStore(null)
+                        commitSerial++
+                        old?.release()
+                        accepted = true
+                    }
+                }
+                if (!accepted) {
+                    buffer.release()
+                    buffer.drop()
+                }
+                client.server.contentChanged(this)
+            }
+            return
+        }
         val current = store
         val fresh = current == null || current.width != buffer.width || current.height != buffer.height || current.opaque != opaque
         val target = if (fresh) PixelStore(buffer.width, buffer.height, opaque) else current!!
         val rects = if (fresh || full) listOf(intArrayOf(0, 0, buffer.width, buffer.height)) else damageRects(buffer)
         buffer.retain()
         client.defer {
+            var copied = false
             if (rects.isNotEmpty()) {
                 val flat = IntArray(rects.size * 4)
                 rects.forEachIndexed { i, r -> r.copyInto(flat, i * 4) }
                 synchronized(target) {
                     if (target.ptr != 0L && buffer.copyTo(target, flat, rects.size)) {
                         for (r in rects) target.addDamage(r[0], r[1], r[2], r[3])
+                        copied = true
                     }
                 }
             }
             buffer.drop()
             buffer.release()
             if (fresh) {
-                if (!destroyed && bufferWidth == target.width && bufferHeight == target.height) replaceStore(target) else target.free()
+                synchronized(this@Surface) {
+                    if (!destroyed && bufferWidth == target.width && bufferHeight == target.height) {
+                        dmabuf = null
+                        releaseGpuShm()
+                        replaceStore(target)
+                        commitSerial++
+                    } else {
+                        target.free()
+                    }
+                }
+            } else if (copied) {
+                synchronized(this@Surface) {
+                    if (!destroyed) commitSerial++
+                }
             }
             client.server.contentChanged(this)
         }
@@ -270,10 +346,20 @@ class Surface(
         }
     }
 
+    @Synchronized
     private fun replaceStore(next: PixelStore?) {
         val old = store
         store = next
         old?.free()
+    }
+
+    @Synchronized
+    private fun releaseGpuShm() {
+        val old = gpuShm
+        if (old != null) {
+            gpuShm = null
+            old.release()
+        }
     }
 
     fun flushFrames(timeMs: Int) {
@@ -293,11 +379,19 @@ class Surface(
         frames.clear()
         pendingFrames.clear()
         children.toList().forEach { it.parentDestroyed() }
-        replaceStore(null)
-        bufferWidth = 0
+        synchronized(this@Surface) {
+            releaseGpuShm()
+            replaceStore(null)
+            bufferWidth = 0
+            commitSerial++
+        }
         role = null
         client.server.surfaceDestroyed(this)
         renderer?.requestFrame()
+    }
+
+    private companion object {
+        val nextSurfaceCacheId = java.util.concurrent.atomic.AtomicLong(1)
     }
 }
 
@@ -432,10 +526,10 @@ class ShmBuffer(
     client: Client,
     id: Int,
     val pool: ShmPool,
-    private val offset: Int,
+    internal val offset: Int,
     override val width: Int,
     override val height: Int,
-    private val stride: Int,
+    internal val stride: Int,
     override val format: Int,
 ) : Resource(client, id, 1), GuestBuffer {
     override val iface = "wl_buffer"
@@ -467,6 +561,104 @@ class ShmBuffer(
     override fun drop() = pool.unref()
 
     override fun onDestroy() = pool.unref()
+}
+
+/**
+ * One wl_shm buffer committed while GPU composition is active. Holds a reference to the shm pool
+ * mapping until the surface replaces or destroys this buffer, so wlgl.c can re-upload the pixels
+ * after a texture-cache eviction or a recreated EGL context. The wl_buffer itself is released
+ * once the pixels are on the GPU, so the client can keep rendering.
+ */
+internal class GpuShmBuffer(
+    private var buffer: ShmBuffer?,
+    val width: Int,
+    val height: Int,
+    private val offset: Int,
+    private val stride: Int,
+    private val format: Int,
+    private val pool: ShmPool,
+) {
+    /** Unique per committed buffer, so an updated frame is uploaded once. */
+    val serial: Long = nextSerial.getAndIncrement()
+
+    val opaque: Boolean get() = format == 1
+
+    /** True while this opaque buffer still has its pool reference and can upload its pixels. */
+    fun opaqueAvailable(): Boolean =
+        synchronized(this) {
+            opaque && width > 0 && height > 0 && !released
+        }
+
+    /** Set once the surface replaces/destroys this buffer; its pool ref is then dropped. */
+    private var released = false
+
+    /** Our extra reference to [pool], kept mapped so the texture can be rebuilt after GL context loss. */
+    private var poolRef = true
+
+    /**
+     * Draws straight from the guest pool while the buffer is live. wlgl.c uploads the pixels on
+     * a cache miss (first frame, texture-cache eviction, or a recreated EGL context) and reuses
+     * the cached texture while [serial] matches, so steady-state drawing still never touches the
+     * CPU copy. Once the pixels are on the GPU the wl_buffer is released so the client can reuse
+     * it, but our pool reference keeps the mapping alive until the surface replaces this buffer.
+     */
+    fun draw(
+        gl: Long,
+        cacheId: Long,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+    ): Boolean =
+        synchronized(this) {
+            val ok = if (released) {
+                Native.glDrawShm(
+                    gl, cacheId, serial, 0L, offset, stride, format, width, height, x, y, w, h, opaque
+                )
+            } else {
+                synchronized(pool) {
+                    val p = pool.ptr
+                    if (p == 0L || offset < 0 || stride != width * 4 ||
+                        offset.toLong() + stride.toLong() * height > pool.size
+                    ) {
+                        Native.glDrawShm(
+                            gl, cacheId, serial, 0L, offset, stride, format, width, height, x, y, w, h, opaque
+                        )
+                    } else {
+                        Native.glDrawShm(
+                            gl, cacheId, serial, p, offset, stride, format, width, height, x, y, w, h, opaque
+                        )
+                    }
+                }
+            }
+            if (ok && buffer != null) {
+                // Pixels are uploaded: let the client reuse its wl_buffer (the pool mapping stays
+                // retained for a later re-upload if the GL context or texture cache is lost).
+                val b = buffer
+                buffer = null
+                if (b != null) runCatching { b.release() }
+            }
+            ok
+        }
+
+    /** Called when the surface replaces/destroys this buffer. */
+    fun release() {
+        synchronized(this) {
+            if (released) return
+            released = true
+            val b = buffer
+            buffer = null
+            if (b != null) runCatching { b.release() }
+            if (poolRef) {
+                poolRef = false
+                pool.unref()
+            }
+        }
+    }
+
+    private companion object {
+        val nextSerial = java.util.concurrent.atomic.AtomicLong(1)
+    }
 }
 
 class SubcompositorResource(

@@ -40,9 +40,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.spacestation14.launcher.data.local.AppSettings
 import dev.spacestation14.launcher.data.model.ServerAuth
+import dev.spacestation14.launcher.data.model.mergeFavoriteMetadata
 import dev.spacestation14.launcher.data.model.ServerInfo
+import dev.spacestation14.launcher.data.model.displayName
 import dev.spacestation14.launcher.di.AppContainer
+import dev.spacestation14.launcher.i18n.I18n
+import dev.spacestation14.launcher.i18n.Key
+import dev.spacestation14.launcher.i18n.LocalStrings
+import dev.spacestation14.launcher.i18n.Strings
 import dev.spacestation14.launcher.ui.components.LoadingState
 import dev.spacestation14.launcher.ui.components.MessageState
 import dev.spacestation14.launcher.ui.components.PlayerBadge
@@ -52,7 +59,6 @@ import dev.spacestation14.launcher.ui.components.TagChip
 import dev.spacestation14.launcher.ui.components.roundLabel
 import dev.spacestation14.launcher.ui.connectToServer
 import dev.spacestation14.launcher.ui.factoryOf
-import dev.spacestation14.launcher.ui.game.GameActivity
 import dev.spacestation14.launcher.ui.openUrl
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -112,7 +118,7 @@ class ServerDetailViewModel(
                     _state.update {
                         it.copy(
                             install = InstallState.Failed(
-                                "No downloadable build was found for engine $engineVersion."
+                                I18n.current[Key.SERVER_DETAIL_NO_BUILD].format(engineVersion)
                             )
                         )
                     }
@@ -130,7 +136,11 @@ class ServerDetailViewModel(
                 }
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(install = InstallState.Failed(e.message ?: "Engine installation failed."))
+                    it.copy(
+                        install = InstallState.Failed(
+                            e.message ?: I18n.current[Key.SERVER_DETAIL_INSTALL_FAILED]
+                        )
+                    )
                 }
             }
         }
@@ -142,34 +152,40 @@ fun ServerDetailScreen(
     container: AppContainer,
     address: String,
     onBack: () -> Unit,
-    onPlayInLauncher: (String) -> Unit
+    onPlayInLauncher: (String, String?) -> Unit
 ) {
     val viewModel: ServerDetailViewModel = viewModel(
         key = address,
         factory = factoryOf { ServerDetailViewModel(container, address) }
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val entry = remember(address) { container.serverRepository.find(address) }
+    val s = LocalStrings.current
+    val settings by container.settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val servers by container.serverRepository.servers.collectAsStateWithLifecycle()
+    val entry = remember(address, servers, settings.favoriteEntries) {
+        val saved = settings.favoriteEntries[address]
+        servers.firstOrNull { it.address == address }?.mergeFavoriteMetadata(saved) ?: saved
+    }
     val context = LocalContext.current
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
-            title = entry?.statusData?.let { it.name ?: address } ?: address,
+            title = entry?.statusData?.name?.takeIf { it.isNotBlank() } ?: address,
             subtitle = address,
             navigationIcon = {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = s[Key.SERVER_DETAIL_BACK])
                 }
             }
         )
 
         when {
-            state.loading -> LoadingState("Loading server info…")
+            state.loading -> LoadingState(s[Key.SERVER_DETAIL_LOADING])
 
             state.error != null -> MessageState(
-                title = "Couldn't load server info",
+                title = s[Key.SERVER_DETAIL_ERROR_TITLE],
                 message = state.error,
-                actionLabel = "Retry",
+                actionLabel = s[Key.RETRY],
                 onAction = viewModel::load
             )
 
@@ -192,52 +208,33 @@ fun ServerDetailScreen(
                             TagChip(roundLabel(entry.statusData.runLevel))
                             entry.statusData.map?.let {
                                 Spacer(Modifier.width(8.dp))
-                                TagChip("Map: $it")
+                                TagChip(s[Key.SERVER_DETAIL_MAP].format(it))
                             }
                         }
                         Spacer(Modifier.height(12.dp))
                     }
 
                     info?.auth?.let { auth ->
-                        TagChip(authModeLabel(auth))
+                        TagChip(authModeLabel(auth, s))
                         Spacer(Modifier.height(12.dp))
                     }
 
                     if (!info?.desc.isNullOrBlank()) {
-                        SectionTitle("Description")
+                        SectionTitle(s[Key.SERVER_DETAIL_DESCRIPTION])
                         Text(info?.desc.orEmpty(), style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(12.dp))
                     }
 
                     Button(
                         onClick = {
-                            val build = info?.build
-                            val apiBase = ss14ApiBase(connectTarget)
-                            val manifestUrl = build?.manifestUrl?.takeIf { it.isNotBlank() }
-                                ?: build?.takeIf { it.acz }?.let { "$apiBase" + "manifest.txt" }
-                            val manifestDownloadUrl =
-                                build?.manifestDownloadUrl?.takeIf { it.isNotBlank() }
-                                    ?: build?.takeIf { it.acz }?.let { "$apiBase" + "download" }
-                            val downloadUrl = build?.downloadUrl?.takeIf { it.isNotBlank() }
-                                ?: build?.takeIf { it.acz }?.let { "$apiBase" + "client.zip" }
-                            container.pendingEngineVersion = build?.engineVersion
-                            container.pendingContentUrl = downloadUrl
-                            container.pendingManifestHash =
-                                build?.manifestHash?.takeIf { it.isNotBlank() }
-                                    ?: build?.hash?.takeIf { it.isNotBlank() }
-                            container.pendingBuildVersion = build?.version
-                            container.pendingForkId = build?.forkId
-                            container.pendingManifestUrl = manifestUrl
-                            container.pendingManifestDownloadUrl = manifestDownloadUrl
-                            container.pendingDownloadUrl = downloadUrl
-                            container.pendingBuildHash = build?.hash?.takeIf { it.isNotBlank() }
-                            onPlayInLauncher(connectTarget)
+                            val title = entry?.statusData?.name?.takeIf { it.isNotBlank() } ?: address
+                            onPlayInLauncher(connectTarget, title)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Outlined.PlayArrow, contentDescription = null)
                         Spacer(Modifier.size(8.dp))
-                        Text("Play in launcher")
+                        Text(s[Key.SERVER_DETAIL_PLAY_LAUNCHER])
                     }
 
                     Spacer(Modifier.height(8.dp))
@@ -250,11 +247,11 @@ fun ServerDetailScreen(
                     ) {
                         Icon(Icons.Outlined.OpenInNew, contentDescription = null)
                         Spacer(Modifier.size(8.dp))
-                        Text("Open in SS14 client")
+                        Text(s[Key.SERVER_DETAIL_OPEN_CLIENT])
                     }
 
                     Spacer(Modifier.height(16.dp))
-                    SectionTitle("Game build")
+                    SectionTitle(s[Key.SERVER_DETAIL_GAME_BUILD])
                     ServerBuildCard(info)
 
                     Spacer(Modifier.height(16.dp))
@@ -262,7 +259,7 @@ fun ServerDetailScreen(
                     val links = info?.links.orEmpty()
                     if (links.isNotEmpty()) {
                         Spacer(Modifier.height(16.dp))
-                        SectionTitle("Links")
+                        SectionTitle(s[Key.SERVER_DETAIL_LINKS])
                         links.forEach { link ->
                             OutlinedButton(
                                 onClick = { openUrl(context, link.url) },
@@ -286,16 +283,17 @@ fun ServerDetailScreen(
 
 @Composable
 private fun ServerBuildCard(info: ServerInfo?) {
+    val s = LocalStrings.current
     val build = info?.build
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            InfoRow("Engine version", build?.engineVersion ?: "Unknown")
-            InfoRow("Fork", build?.forkId ?: "robust-toolbox")
-            InfoRow("Build", build?.version ?: "Unknown")
-            build?.hash?.let { InfoRow("Hash", it.take(16) + "…") }
+            InfoRow(s[Key.SERVER_DETAIL_ENGINE_VERSION], build?.engineVersion ?: s[Key.SERVER_DETAIL_UNKNOWN])
+            InfoRow(s[Key.SERVER_DETAIL_FORK], build?.forkId ?: "robust-toolbox")
+            InfoRow(s[Key.SERVER_DETAIL_BUILD], build?.version ?: s[Key.SERVER_DETAIL_UNKNOWN])
+            build?.hash?.let { InfoRow(s[Key.SERVER_DETAIL_HASH], it.take(16) + "…") }
         }
     }
 }
@@ -323,7 +321,8 @@ private fun InstallEngineSection(
     engineVersion: String?,
     onInstall: () -> Unit
 ) {
-    SectionTitle("Engine install")
+    val s = LocalStrings.current
+    SectionTitle(s[Key.SERVER_DETAIL_ENGINE_INSTALL])
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -333,9 +332,9 @@ private fun InstallEngineSection(
                 is ServerDetailViewModel.InstallState.Idle -> {
                     Text(
                         if (engineVersion != null) {
-                            "Download and verify engine $engineVersion for this device."
+                            s[Key.SERVER_DETAIL_ENGINE_INSTALL_DESC].format(engineVersion)
                         } else {
-                            "This server did not advertise an engine version."
+                            s[Key.SERVER_DETAIL_ENGINE_NO_VERSION]
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -344,7 +343,7 @@ private fun InstallEngineSection(
                     Button(onClick = onInstall, enabled = engineVersion != null) {
                         Icon(Icons.Outlined.Download, contentDescription = null)
                         Spacer(Modifier.size(8.dp))
-                        Text("Install engine")
+                        Text(s[Key.SERVER_DETAIL_INSTALL_ENGINE])
                     }
                 }
 
@@ -355,7 +354,7 @@ private fun InstallEngineSection(
                             strokeWidth = 2.dp
                         )
                         Spacer(Modifier.width(12.dp))
-                        Text("Resolving engine build…")
+                        Text(s[Key.SERVER_DETAIL_RESOLVING])
                     }
                 }
 
@@ -363,9 +362,9 @@ private fun InstallEngineSection(
                     val download = state
                     Text(
                         if (download.total > 0) {
-                            "Downloading… ${(download.downloaded * 100 / download.total)}%"
+                            s[Key.SERVER_DETAIL_DOWNLOADING_PERCENT].format((download.downloaded * 100 / download.total).toInt())
                         } else {
-                            "Downloading… ${download.downloaded / 1024 / 1024} MB"
+                            s[Key.SERVER_DETAIL_DOWNLOADING_MB].format((download.downloaded / 1024 / 1024).toInt())
                         },
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -388,7 +387,7 @@ private fun InstallEngineSection(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text("Engine ${state.version} (${state.platform}) installed")
+                        Text(s[Key.SERVER_DETAIL_ENGINE_INSTALLED].format(state.version, state.platform))
                     }
                 }
 
@@ -399,28 +398,16 @@ private fun InstallEngineSection(
                         style = MaterialTheme.typography.bodySmall
                     )
                     Spacer(Modifier.height(10.dp))
-                    Button(onClick = onInstall) { Text("Retry") }
+                    Button(onClick = onInstall) { Text(s[Key.RETRY]) }
                 }
             }
         }
     }
 }
 
-private fun authModeLabel(auth: ServerAuth): String = when (auth.mode) {
-    ServerAuth.MODE_OPTIONAL -> "Auth optional"
-    ServerAuth.MODE_REQUIRED -> "Auth required"
-    ServerAuth.MODE_DISABLED -> "Auth disabled"
-    else -> "Auth unknown"
-}
-
-private fun ss14ApiBase(address: String): String {
-    val trimmed = address.trim()
-    val scheme = when {
-        trimmed.startsWith("ss14s://", ignoreCase = true) -> "https://"
-        trimmed.startsWith("ss14://", ignoreCase = true) -> "http://"
-        else -> "http://"
-    }
-    val rest = trimmed.substringAfter("://", trimmed)
-    val hostPort = rest.substringBefore('/').substringBefore('?')
-    return "$scheme$hostPort/"
+private fun authModeLabel(auth: ServerAuth, s: Strings): String = when (auth.mode) {
+    ServerAuth.MODE_OPTIONAL -> s[Key.SERVER_DETAIL_AUTH_OPTIONAL]
+    ServerAuth.MODE_REQUIRED -> s[Key.SERVER_DETAIL_AUTH_REQUIRED]
+    ServerAuth.MODE_DISABLED -> s[Key.SERVER_DETAIL_AUTH_DISABLED]
+    else -> s[Key.SERVER_DETAIL_AUTH_UNKNOWN]
 }

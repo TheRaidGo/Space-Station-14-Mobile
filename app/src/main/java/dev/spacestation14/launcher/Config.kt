@@ -13,7 +13,8 @@ object Config {
     const val NEWS_FEED_URL = "https://spacestation14.com/post/index.xml"
 
     const val WEBSITE_URL = "https://spacestation14.com"
-    const val DISCORD_URL = "https://discord.ss14.io/"
+    const val DISCORD_URL = "https://discord.gg/vaC55g8NRx"
+    const val BOOSTY_URL = "https://boosty.to/openport"
     const val REGISTER_URL = "https://account.spacestation14.com/Identity/Account/Register"
     const val ACCOUNT_MANAGE_URL = "https://account.spacestation14.com/Identity/Account/Manage"
     const val FORGOT_PASSWORD_URL = "https://account.spacestation14.com/Identity/Account/ForgotPassword"

@@ -196,3 +196,46 @@ fun ServerStatus.isEighteenPlus(): Boolean =
     tags.orEmpty().any { it == "18+" }
 
 fun ServerStatus.displayName(): String = name?.takeIf { it.isNotBlank() } ?: "Unnamed server"
+
+/**
+ * Keeps saved favorite metadata (especially the server name) when the live hub entry is missing
+ * those fields, so an offline favorite never falls back to its raw address.
+ */
+fun HubServerListEntry.mergeFavoriteMetadata(saved: HubServerListEntry?): HubServerListEntry {
+    if (saved == null || saved.address != address) return this
+    val savedStatus = saved.statusData
+    val mergedStatus = statusData.copy(
+        name = statusData.name?.takeIf { it.isNotBlank() } ?: savedStatus.name,
+        map = statusData.map?.takeIf { it.isNotBlank() } ?: savedStatus.map,
+        tags = statusData.tags?.takeIf { it.isNotEmpty() } ?: savedStatus.tags
+    )
+    return copy(
+        statusData = mergedStatus,
+        inferredTags = if (inferredTags.isEmpty()) saved.inferredTags else inferredTags
+    )
+}
+
+/** Hub status tags plus tags inferred by the hub, without duplicates. */
+fun HubServerListEntry.allTags(): List<String> =
+    (statusData.tags.orEmpty() + inferredTags).distinctBy { it.lowercase() }
+
+fun HubServerListEntry.filterLanguages(): List<String> =
+    allTags().filter { it.startsWith("lang:", ignoreCase = true) }
+        .map { it.substringAfter(':').substringBefore('-').lowercase() }
+        .distinct()
+
+fun HubServerListEntry.filterRegions(): List<String> =
+    allTags().filter { it.startsWith("region:", ignoreCase = true) }
+        .map { it.substringAfter(':').lowercase() }
+        .distinct()
+
+fun HubServerListEntry.filterRolePlayLevels(): List<String> =
+    allTags().filter { it.startsWith("rp:", ignoreCase = true) }
+        .map { it.substringAfter(':').lowercase() }
+        .distinct()
+
+fun HubServerListEntry.filterIsWhitelisted(): Boolean =
+    allTags().any { it.equals("whitelist", ignoreCase = true) }
+
+fun HubServerListEntry.filterIsEighteenPlus(): Boolean =
+    allTags().any { it == "18+" }

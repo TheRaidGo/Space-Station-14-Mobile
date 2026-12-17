@@ -8,3 +8,11 @@ package dev.spacestation14.launcher.wl
  */
 @Volatile
 var gpuCompositionEnabled = false
+
+/**
+ * True only while a real EGL/GLES renderer is attached. [Surface.upload] then lets
+ * wl_shm buffers be uploaded straight from the guest pool by wlgl.c instead of
+ * copying/swizzling every frame into a PixelStore on the CPU.
+ */
+@Volatile
+var gpuCompositionActive = false

@@ -1,5 +1,10 @@
 package dev.spacestation14.launcher.ui.game
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +43,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -57,6 +65,7 @@ import dev.spacestation14.launcher.data.local.KeyboardSettings
 import dev.spacestation14.launcher.data.local.languageList
 import dev.spacestation14.launcher.data.local.palette
 import dev.spacestation14.launcher.ui.components.KeyboardSettingsPanel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -78,7 +87,11 @@ fun TouchControlsOverlay(
     rmbButtonVisible: Boolean = false,
     rmbArmed: Boolean = false,
     onRmbToggle: () -> Unit = {},
-    handButtonVisible: Boolean = true
+    handButtonVisible: Boolean = true,
+    onSwapHands: () -> Unit = {},
+    qButtonVisible: Boolean = true,
+    qArmed: Boolean = false,
+    onQToggle: () -> Unit = {}
 ) {
     val s = dev.spacestation14.launcher.i18n.LocalStrings.current
     val pressedMove = remember { mutableSetOf<GameKey>() }
@@ -86,6 +99,113 @@ fun TouchControlsOverlay(
     var keyButtonDelta by remember { mutableStateOf(Offset.Zero) }
     var rmbButtonDelta by remember { mutableStateOf(Offset.Zero) }
     var handButtonDelta by remember { mutableStateOf(Offset.Zero) }
+    var dropButtonDelta by remember { mutableStateOf(Offset.Zero) }
+
+    // Press feedback for the hand-swap, Q and keyboard buttons.
+    val animScope = rememberCoroutineScope()
+    val handScale = remember { Animatable(1f) }
+    val handFlash = remember { Animatable(0f) }
+    val handRotate = remember { Animatable(0f) }
+    val dropScale = remember { Animatable(1f) }
+    val dropFlash = remember { Animatable(0f) }
+    val dropDip = remember { Animatable(0f) }
+    val dropSlidePx = with(LocalDensity.current) { 6.dp.toPx() }
+    val keyScale = remember { Animatable(1f) }
+    val keyFlash = remember { Animatable(0f) }
+    val keyRotate = remember { Animatable(0f) }
+
+    fun animateHandButton() {
+        animScope.launch {
+            handScale.stop()
+            handScale.snapTo(1f)
+            handScale.animateTo(0.82f, tween(65))
+            handScale.animateTo(1.1f, tween(110))
+            handScale.animateTo(
+                1f,
+                spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+        animScope.launch {
+            handFlash.stop()
+            handFlash.snapTo(1f)
+            handFlash.animateTo(0f, tween(380))
+        }
+        animScope.launch {
+            handRotate.stop()
+            handRotate.snapTo(0f)
+            handRotate.animateTo(0f, keyframes {
+                durationMillis = 420
+                -18f at 70
+                16f at 140
+                -10f at 210
+                6f at 280
+                0f at 350
+            })
+        }
+    }
+
+    fun animateDropButton() {
+        animScope.launch {
+            dropScale.stop()
+            dropScale.snapTo(1f)
+            dropScale.animateTo(0.8f, tween(65))
+            dropScale.animateTo(1.08f, tween(110))
+            dropScale.animateTo(
+                1f,
+                spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+        animScope.launch {
+            dropFlash.stop()
+            dropFlash.snapTo(1f)
+            dropFlash.animateTo(0f, tween(380))
+        }
+        animScope.launch {
+            dropDip.stop()
+            dropDip.snapTo(0f)
+            dropDip.animateTo(1f, tween(85))
+            dropDip.animateTo(0f, tween(220))
+        }
+    }
+
+    fun animateKeyButton() {
+        animScope.launch {
+            keyScale.stop()
+            keyScale.snapTo(1f)
+            keyScale.animateTo(0.82f, tween(65))
+            keyScale.animateTo(1.1f, tween(110))
+            keyScale.animateTo(
+                1f,
+                spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+        animScope.launch {
+            keyFlash.stop()
+            keyFlash.snapTo(1f)
+            keyFlash.animateTo(0f, tween(380))
+        }
+        animScope.launch {
+            keyRotate.stop()
+            keyRotate.snapTo(0f)
+            keyRotate.animateTo(0f, keyframes {
+                durationMillis = 420
+                -18f at 70
+                16f at 140
+                -10f at 210
+                6f at 280
+                0f at 350
+            })
+        }
+    }
 
     // Kept here (always in composition) so the chosen layout survives hiding/showing the keyboard.
     val languages = keyboardSettings.languageList()
@@ -111,11 +231,16 @@ fun TouchControlsOverlay(
         val keyBounds = remember { OverlayBounds() }
         val rmbBounds = remember { OverlayBounds() }
         val handBounds = remember { OverlayBounds() }
+        val dropBounds = remember { OverlayBounds() }
 
         // With the keyboard open, lift the small buttons above it so they never sit on its keys.
         val kbScale = keyboardSettings.keySize.coerceIn(60, 180) / 100f
-        val kbRows = if (keyboardMode == KeyboardMode.SETTINGS) 2 else 5
-        val kbHeight = (kbRows * 40f * kbScale + (kbRows - 1) * 5f + 16f).dp
+        val kbHeight = if (keyboardMode == KeyboardMode.SETTINGS) {
+            ((30f * kbScale) + 5f + (280f * kbScale) + 5f + (30f * kbScale) + 16f).dp
+        } else {
+            // Combined F1-F12/toolbar row + 3 key rows + bottom row + gaps + panel padding.
+            ((190f * kbScale) + 36f).dp
+        }
         val maxLift = with(LocalDensity.current) { (constraints.maxHeight * 0.45f / density).dp }
         val buttonLift = if (keyboardVisible && keyboardSettings.liftButtons) {
             minOf(kbHeight + 8.dp, maxLift)
@@ -130,9 +255,14 @@ fun TouchControlsOverlay(
                 64f * pxDensity - 8f * pxDensity + deltaY
             return (maxOf(0f, minOf(buttonLift.value * pxDensity, allowed)) / pxDensity).dp
         }
-        val rmbLift = liftFor(112.dp, rmbButtonDelta.y)
-        val handLift = liftFor(34.dp, handButtonDelta.y)
-        val keyLift = liftFor(34.dp, keyButtonDelta.y)
+        // One shared lift for the whole right-hand column so the buttons never overlap.
+        val columnLifts = buildList {
+            add(liftFor(34.dp, keyButtonDelta.y))
+            if (rmbButtonVisible) add(liftFor(106.dp, rmbButtonDelta.y))
+            if (handButtonVisible) add(liftFor(178.dp, handButtonDelta.y))
+            add(liftFor(250.dp, dropButtonDelta.y))
+        }
+        val columnLift = columnLifts.minOrNull() ?: 0.dp
 
         Box(
             modifier = Modifier
@@ -184,7 +314,7 @@ fun TouchControlsOverlay(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp, bottom = 112.dp + rmbLift)
+                    .padding(end = 22.dp, bottom = 106.dp + columnLift)
                     .offset { IntOffset(rmbButtonDelta.x.roundToInt(), rmbButtonDelta.y.roundToInt()) }
                     .onGloballyPositioned { rmbBounds.update(it, rmbButtonDelta) }
             ) {
@@ -220,26 +350,101 @@ fun TouchControlsOverlay(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 96.dp, bottom = 34.dp + handLift)
+                    .padding(end = 22.dp, bottom = 178.dp + columnLift)
                     .offset { IntOffset(handButtonDelta.x.roundToInt(), handButtonDelta.y.roundToInt()) }
+                    .graphicsLayer {
+                        scaleX = handScale.value
+                        scaleY = handScale.value
+                    }
                     .onGloballyPositioned { handBounds.update(it, handButtonDelta) }
             ) {
+                val handFlashValue = handFlash.value.coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.16f))
+                        .background(
+                            lerp(
+                                Color.White.copy(alpha = 0.16f),
+                                Color(0xFFE8C15A).copy(alpha = 0.9f),
+                                handFlashValue
+                            )
+                        )
                         .pointerInput(Unit) {
                             detectDragGestures { change, drag ->
                                 change.consume()
                                 handButtonDelta = handBounds.clamp(handButtonDelta + drag, boundW, boundH)
                             }
                         }
-                        .clickable { tap(input, GameKeys.X) },
+                        .clickable {
+                            animateHandButton()
+                            onSwapHands()
+                            tap(input, GameKeys.X)
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     // FE0E forces the monochrome text glyph: the default emoji renders as a yellow hand.
-                    Text("✋\uFE0E", color = Color.White, fontSize = 26.sp)
+                    Text(
+                        "✋\uFE0E",
+                        color = lerp(Color.White, Color(0xFF161616), handFlashValue),
+                        fontSize = 26.sp,
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = handRotate.value
+                            translationX = handRotate.value * 0.5f
+                        }
+                    )
+                }
+            }
+        }
+
+        // Q button: toggleable drop mode. Armed shows a crosshair and tapping the playfield
+        // moves the cursor there and presses Q (й on the Russian layout).
+        if (qButtonVisible) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 22.dp, bottom = 250.dp + columnLift)
+                    .offset { IntOffset(dropButtonDelta.x.roundToInt(), dropButtonDelta.y.roundToInt()) }
+                    .graphicsLayer {
+                        scaleX = dropScale.value
+                        scaleY = dropScale.value
+                    }
+                    .onGloballyPositioned { dropBounds.update(it, dropButtonDelta) }
+            ) {
+                val dropFlashValue = dropFlash.value.coerceIn(0f, 1f)
+                val baseColor = if (qArmed) Color(0xFFE8C15A).copy(alpha = 0.9f)
+                else Color.White.copy(alpha = 0.16f)
+                val flashTarget = if (qArmed) Color.White.copy(alpha = 0.55f)
+                else Color(0xFFE8C15A).copy(alpha = 0.9f)
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(lerp(baseColor, flashTarget, dropFlashValue))
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, drag ->
+                                change.consume()
+                                dropButtonDelta = dropBounds.clamp(dropButtonDelta + drag, boundW, boundH)
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures {
+                                animateDropButton()
+                                onQToggle()
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Q↓",
+                        color = if (qArmed) Color(0xFF161616)
+                        else lerp(Color.White, Color(0xFF161616), dropFlashValue),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        modifier = Modifier.graphicsLayer {
+                            translationY = dropDip.value * dropSlidePx
+                        }
+                    )
                 }
             }
         }
@@ -248,17 +453,26 @@ fun TouchControlsOverlay(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 22.dp, bottom = 34.dp + keyLift)
+                .padding(end = 22.dp, bottom = 34.dp + columnLift)
                 .offset { IntOffset(keyButtonDelta.x.roundToInt(), keyButtonDelta.y.roundToInt()) }
+                .graphicsLayer {
+                    scaleX = keyScale.value
+                    scaleY = keyScale.value
+                }
                 .onGloballyPositioned { keyBounds.update(it, keyButtonDelta) }
         ) {
+            val keyFlashValue = keyFlash.value.coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
                     .size(64.dp)
                     .clip(RoundedCornerShape(50))
                     .background(
-                        if (keyboardVisible) Color.White.copy(alpha = 0.32f)
-                        else Color.White.copy(alpha = 0.16f)
+                        lerp(
+                            if (keyboardVisible) Color.White.copy(alpha = 0.32f)
+                            else Color.White.copy(alpha = 0.16f),
+                            Color(0xFFE8C15A).copy(alpha = 0.9f),
+                            keyFlashValue
+                        )
                     )
                     .pointerInput(Unit) {
                         detectDragGestures { change, drag ->
@@ -266,10 +480,20 @@ fun TouchControlsOverlay(
                             keyButtonDelta = keyBounds.clamp(keyButtonDelta + drag, boundW, boundH)
                         }
                     }
-                    .clickable { onKeyboardVisibleChange(!keyboardVisible) },
+                    .clickable {
+                        animateKeyButton()
+                        onKeyboardVisibleChange(!keyboardVisible)
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Text(if (keyboardVisible) "⌨×" else "⌨", color = Color.White, fontSize = 26.sp)
+                Text(
+                    if (keyboardVisible) "⌨×" else "⌨",
+                    color = lerp(Color.White, Color(0xFF161616), keyFlashValue),
+                    fontSize = 26.sp,
+                    modifier = Modifier.graphicsLayer {
+                        rotationZ = keyRotate.value
+                    }
+                )
             }
         }
     }
@@ -428,6 +652,20 @@ fun OnScreenKeyboard(
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (mode == KeyboardMode.SETTINGS) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    GameKeys.functionKeys.forEachIndexed { index, key ->
+                        KbKey(
+                            label = "F${index + 1}",
+                            modifier = Modifier.weight(1f),
+                            height = compactHeight, alpha = keyAlpha, accent = accent,
+                            compact = true,
+                            onClick = { tap(input, key) }
+                        )
+                    }
+                }
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -443,28 +681,38 @@ fun OnScreenKeyboard(
                     onClick = { switchMode(KeyboardMode.LETTERS) }
                 )
             } else {
+                // F1-F12 and the toolbar keys share one row so the keyboard stays compact.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    GameKeys.functionKeys.forEachIndexed { index, key ->
+                        KbKey(
+                            label = "F${index + 1}",
+                            modifier = Modifier.weight(1f),
+                            height = compactHeight, alpha = keyAlpha, accent = accent,
+                            compact = true,
+                            onClick = { tap(input, key) }
+                        )
+                    }
                     KbKey(
                         label = "Esc",
-                        modifier = Modifier.width(54.dp),
+                        modifier = Modifier.weight(1.15f),
                         height = compactHeight, alpha = keyAlpha, accent = accent,
                         compact = true,
                         onClick = { tap(input, GameKeys.Escape) }
                     )
                     KbKey(
                         label = "Copy",
-                        modifier = Modifier.width(54.dp),
+                        modifier = Modifier.weight(1.25f),
                         height = compactHeight, alpha = keyAlpha, accent = accent,
                         compact = true,
                         onClick = { input.copy() }
                     )
                     KbKey(
                         label = "Paste",
-                        modifier = Modifier.width(54.dp),
+                        modifier = Modifier.weight(1.3f),
                         height = compactHeight, alpha = keyAlpha, accent = accent,
                         compact = true,
                         onClick = {
@@ -474,7 +722,7 @@ fun OnScreenKeyboard(
                     )
                     KbKey(
                         label = "⚙",
-                        modifier = Modifier.width(40.dp),
+                        modifier = Modifier.weight(0.95f),
                         height = compactHeight, alpha = keyAlpha, accent = accent,
                         compact = true,
                         onClick = { switchMode(KeyboardMode.SETTINGS) }
@@ -671,7 +919,9 @@ private fun KbKey(
                 label,
                 color = if (highlighted) accent else Color.White,
                 fontWeight = FontWeight.Medium,
-                fontSize = if (compact) 12.sp else 16.sp
+                fontSize = if (compact) 11.sp else 16.sp,
+                maxLines = 1,
+                softWrap = false
             )
         }
 

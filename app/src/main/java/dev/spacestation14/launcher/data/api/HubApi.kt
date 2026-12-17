@@ -3,13 +3,19 @@ package dev.spacestation14.launcher.data.api
 import dev.spacestation14.launcher.data.model.HubServerListEntry
 import dev.spacestation14.launcher.data.model.ServerInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.net.URLEncoder
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class HubApi(
     private val http: OkHttpClient,
@@ -28,15 +34,35 @@ class HubApi(
         json.decodeFromString(ServerInfo.serializer(), body)
     }
 
-    private fun fetch(url: String): String {
+    /**
+     * Cancellable HTTP request. A blocking OkHttp `execute()` ignores coroutine cancellation
+     * (including the server-info polling loop), so use the async callback API instead.
+     */
+    private suspend fun fetch(url: String): String {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .build()
+        val call = http.newCall(request)
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
 
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
-            return response.body?.string() ?: throw IOException("Empty response from $url")
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { r ->
+                        try {
+                            if (!r.isSuccessful) throw IOException("HTTP ${r.code} for $url")
+                            val body = r.body?.string() ?: throw IOException("Empty response from $url")
+                            if (continuation.isActive) continuation.resume(body)
+                        } catch (e: Exception) {
+                            if (continuation.isActive) continuation.resumeWithException(e)
+                        }
+                    }
+                }
+            })
         }
     }
 }

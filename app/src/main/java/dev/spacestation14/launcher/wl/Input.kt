@@ -101,6 +101,12 @@ class Input(
 
     private fun textInputsOf(client: Client) = client.all(TextInput::class.java)
 
+    /** True while the focused client has a text field that is actively capturing typing. */
+    fun hasTextFocus(): Boolean {
+        val focus = keyboardFocus ?: return false
+        return textInputsOf(focus.client).any { it.isEnabled }
+    }
+
     fun addTextInput(t: TextInput) {
         val focus = keyboardFocus
         if (focus != null && focus.client === t.client) t.enter(focus)
@@ -217,10 +223,14 @@ class Input(
         pointersOf(s.client).forEach { p ->
             if (p.version >= 5) p.send(p.event(6).uint(source))
             if (dy != 0f) {
-                if (p.version >= 5 && steps != 0) p.send(p.event(8).uint(0).int(steps))
                 p.send(p.event(4).uint(time).uint(0).fixed(dy))
+                // wl_pointer.axis_discrete belongs to the axis event immediately before it.
+                if (p.version >= 5 && steps != 0) p.send(p.event(8).uint(0).int(steps))
             }
-            if (dx != 0f) p.send(p.event(4).uint(time).uint(1).fixed(dx))
+            if (dx != 0f) {
+                p.send(p.event(4).uint(time).uint(1).fixed(dx))
+                if (p.version >= 5 && steps != 0) p.send(p.event(8).uint(1).int(steps))
+            }
             p.frame()
         }
     }

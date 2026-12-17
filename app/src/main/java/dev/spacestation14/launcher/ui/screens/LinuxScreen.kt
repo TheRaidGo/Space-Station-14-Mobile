@@ -123,36 +123,6 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(log = (it.log + batch).takeLast(400)) }
     }
 
-    fun playPending() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val connect = container.pendingConnect ?: return@launch
-            val engineVersion = container.pendingEngineVersion
-            val contentUrl = container.pendingContentUrl
-            val manifestHash = container.pendingManifestHash
-            val buildVersion = container.pendingBuildVersion
-            val forkId = container.pendingForkId
-            val manifestUrl = container.pendingManifestUrl
-            val manifestDownloadUrl = container.pendingManifestDownloadUrl
-            val downloadUrl = container.pendingDownloadUrl
-            val buildHash = container.pendingBuildHash
-            container.pendingConnect = null
-            container.pendingEngineVersion = null
-            container.pendingContentUrl = null
-            container.pendingManifestHash = null
-            container.pendingBuildVersion = null
-            container.pendingForkId = null
-            container.pendingManifestUrl = null
-            container.pendingManifestDownloadUrl = null
-            container.pendingDownloadUrl = null
-            container.pendingBuildHash = null
-            _state.update { it.copy(targetConnect = connect) }
-            play(
-                connect, engineVersion, contentUrl, manifestHash, buildVersion, forkId,
-                manifestUrl, manifestDownloadUrl, downloadUrl, buildHash
-            )
-        }
-    }
-
     fun play(
         connect: String,
         engineVersion: String?,
@@ -436,8 +406,6 @@ fun LinuxScreen(container: AppContainer) {
     val viewModel: LinuxViewModel = viewModel(factory = factoryOf { LinuxViewModel(container) })
     val state by viewModel.state.collectAsStateWithLifecycle()
     val s = LocalStrings.current
-
-    LaunchedEffect(Unit) { viewModel.playPending() }
 
     var command by remember(state.launchCommand) { mutableStateOf(state.launchCommand) }
     var pendingConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }

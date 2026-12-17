@@ -68,8 +68,20 @@ class LinuxEnvironment(
 
     @Volatile private var gameProcess: Process? = null
     private val activeCalls = Collections.synchronizedList(mutableListOf<okhttp3.Call>())
+    private val activeProcesses = Collections.synchronizedList(mutableListOf<Process>())
     @Volatile var cancelRequested: Boolean = false
         private set
+
+    /**
+     * Host-side Resources directory of the server currently being launched. Each server build
+     * keeps its own materialized Resources tree under /root/.ss14-contents/<key>, so switching
+     * servers never redownloads content; proot binds this directory over /root/ss14/Resources.
+     */
+    @Volatile private var activeResources: File? = null
+
+    private val clientDir: File get() = File(rootfsDir, "root/ss14")
+    private val contentsDir: File get() = File(rootfsDir, "root/.ss14-contents")
+    private val blobDir: File get() = File(rootfsDir, "root/.ss14-blobs")
 
     /** True while a game client process is alive. */
     val isGameRunning: Boolean get() = gameProcess?.isAlive == true
@@ -82,16 +94,24 @@ class LinuxEnvironment(
 
     fun resetCancel() {
         cancelRequested = false
+        activeCalls.clear()
+        activeProcesses.clear()
     }
 
     fun requestCancel() {
+        // Flip the flag first so in-flight loops and process launches see the cancellation
+        // immediately, then abort every blocking network call and guest process.
         cancelRequested = true
-        activeCalls.forEach { runCatching { it.cancel() } }
-        activeCalls.clear()
+        val calls = synchronized(activeCalls) { activeCalls.toList().also { activeCalls.clear() } }
+        calls.forEach { runCatching { it.cancel() } }
+        val processes = synchronized(activeProcesses) { activeProcesses.toList().also { activeProcesses.clear() } }
+        processes.forEach { runCatching { it.destroyForcibly() } }
     }
 
     fun clearContent() {
+        activeResources = null
         runCatching { File(rootfsDir, "root/.ss14-blobs").deleteRecursively() }
+        runCatching { File(rootfsDir, "root/.ss14-contents").deleteRecursively() }
         runCatching { File(rootfsDir, "root/ss14").deleteRecursively() }
         runCatching { File(tmpDir, "ss14_content.zst").delete() }
         runCatching { File(tmpDir, "ss14_content.raw").delete() }
@@ -447,8 +467,20 @@ class LinuxEnvironment(
             """
             load-module module-native-protocol-unix auth-anonymous=1 socket=/tmp/xdg/pulse/native
             load-module module-pipe-sink file=/tmp/ss14-audio.fifo format=s16le rate=48000 channels=2 sink_name=android sink_properties=device.description=Android
-            load-module module-suspend-on-idle timeout=1
             set-default-sink android
+            """.trimIndent() + "\n"
+        )
+        // OpenAL Soft defaults to a 512-frame period and 3 periods (~32 ms total at 48 kHz).
+        // Under proot the guest mixer thread can be delayed longer than that while the game
+        // renders, which underruns the PulseAudio stream and sounds like choppy audio even
+        // when the game itself is running at 30 FPS. Use a larger mix-ahead (6 * 1024 frames,
+        // ~128 ms at 48 kHz) and mix directly at the pipe-sink rate to avoid an extra resample.
+        File(tmpDir, "alsoft.conf").writeText(
+            """
+            [general]
+            frequency = 48000
+            period_size = 1024
+            periods = 6
             """.trimIndent() + "\n"
         )
         if (pulseStarted) return
@@ -484,7 +516,8 @@ class LinuxEnvironment(
                         ),
                         onLine,
                         mapOf("XDG_RUNTIME_DIR" to "/tmp/xdg", "PULSE_RUNTIME_PATH" to "/tmp/xdg/pulse"),
-                        fakeRoot = false
+                        fakeRoot = false,
+                        cancelable = false
                     )
                 }
                 kotlinx.coroutines.delay(backoff)
@@ -505,7 +538,8 @@ class LinuxEnvironment(
         gpuAccel: Boolean = false,
         gpuDriver: GpuDriver = GpuDriver.SOFTWARE,
         audio: Boolean = false,
-        performance: Boolean = false
+        performance: Boolean = false,
+        isCancelled: () -> Boolean = { false }
     ): Int = withContext(Dispatchers.IO) {
         // Networks change between launches; pick up the DNS servers Android is using right now.
         refreshDns(onLine)
@@ -516,12 +550,21 @@ class LinuxEnvironment(
         extra["DOTNET_ROLL_FORWARD"] = "LatestMajor"
         extra["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
         extra["DOTNET_TieredPGO"] = "1"
+        extra["DOTNET_TC_QuickJitForLoops"] = "1"
+        // Workstation GC only (server GC spawns per-core heaps/threads), a fixed 32 MB gen0
+        // budget to cut collection frequency, and no background GC thread competing for CPU.
+        extra["DOTNET_gcServer"] = "0"
+        extra["DOTNET_gcConcurrent"] = "0"
+        extra["DOTNET_GCgen0size"] = "0x2000000"
         // glibc spawns one malloc arena per thread by default; Mesa is thread-heavy and each arena
         // costs memory on a phone. Two arenas keeps allocation contention low without bloat.
         extra["MALLOC_ARENA_MAX"] = "2"
         extra["SDL_AUDIODRIVER"] = "dummy"
         extra["ALSOFT_DRIVERS"] = if (audio) "pulse" else "null"
-        if (audio) extra["PULSE_SERVER"] = "unix:/tmp/xdg/pulse/native"
+        if (audio) {
+            extra["PULSE_SERVER"] = "unix:/tmp/xdg/pulse/native"
+            extra["ALSOFT_CONF"] = "/tmp/alsoft.conf"
+        }
         extra["XDG_RUNTIME_DIR"] = "/tmp/xdg"
         extra["XDG_SESSION_TYPE"] = "wayland"
         extra["WAYLAND_DISPLAY"] = "wayland-0"
@@ -548,7 +591,7 @@ class LinuxEnvironment(
             extra["MESA_GL_VERSION_OVERRIDE"] = "4.5"
             extra["MESA_GLSL_VERSION_OVERRIDE"] = "450"
             extra["LP_NUM_THREADS"] = (Runtime.getRuntime().availableProcessors() - 1)
-                .coerceIn(2, 8).toString()
+                .coerceIn(2, 4).toString()
             extra["GALLIUM_THREAD"] = "1"
         }
         authToken?.takeIf { it.isNotBlank() }?.let { extra["ROBUST_AUTH_TOKEN"] = it }
@@ -566,7 +609,14 @@ class LinuxEnvironment(
         )
 
         onLine("Launch: $command")
-        exec(listOf("/bin/sh", "-c", command), onLine, extra, fakeRoot = false, trackGame = true)
+        exec(
+            listOf("/bin/sh", "-c", command),
+            onLine,
+            extra,
+            fakeRoot = false,
+            trackGame = true,
+            isCancelled = isCancelled
+        )
     }
 
     suspend fun ensureKeymap(onLine: (String) -> Unit): String? = withContext(Dispatchers.IO) {
@@ -575,7 +625,7 @@ class LinuxEnvironment(
             val code = exec(
                 listOf(
                     "/bin/sh", "-c",
-                    "xkbcli compile-keymap --layout us > /tmp/ss14-keymap.xkb 2>/tmp/xkb.err"
+                    "timeout 30 xkbcli compile-keymap --layout us > /tmp/ss14-keymap.xkb 2>/tmp/xkb.err"
                 ),
                 onLine
             )
@@ -596,6 +646,7 @@ class LinuxEnvironment(
         onProgress: (Long, Long) -> Unit,
         onLine: (String) -> Unit
     ): String {
+        if (cancelRequested) throw IOException("Cancelled by user")
         syncClient(engineDir, manifestUrl, manifestDownloadUrl, contentHash, contentUrl, onProgress, onLine)
         ensureSdl3(onLine)
         ensureDotnet(onLine)
@@ -611,38 +662,76 @@ class LinuxEnvironment(
         onProgress: (Long, Long) -> Unit,
         onLine: (String) -> Unit
     ) = withContext(Dispatchers.IO) {
-        val clientDir = File(rootfsDir, "root/ss14")
         clientDir.mkdirs()
-        val resources = File(clientDir, "Resources")
-        val marker = File(clientDir, ".content-hash")
+        contentsDir.mkdirs()
+        val engineStamp = engineDir.absolutePath
+        val key = contentCacheKey(contentHash, manifestUrl, manifestDownloadUrl, contentUrl)
+        val contentDir = File(contentsDir, key)
+        val resources = File(contentDir, "Resources")
+        val marker = File(contentDir, ".content-hash")
+        val engineMarker = File(contentDir, ".engine-path")
+        val hashesFile = File(contentDir, ".hashes")
+        contentDir.mkdirs()
+
+        // Shared engine files (everything except Resources) stay in /root/ss14 and are reused
+        // by every server; the active content directory supplies /root/ss14/Resources.
+        val sharedEngineMarker = File(clientDir, ".engine-path")
+        val sharedEngineOk = sharedEngineMarker.exists() &&
+            sharedEngineMarker.readText().trim() == engineStamp &&
+            File(clientDir, "Robust.Client.dll").exists()
+        if (!sharedEngineOk) {
+            onLine("Syncing engine to /root/ss14…")
+            engineDir.listFiles()?.forEach { entry ->
+                if (entry.name == "Resources") return@forEach
+                val target = File(clientDir, entry.name)
+                if (entry.isDirectory) entry.copyRecursively(target, overwrite = true)
+                else entry.copyTo(target, overwrite = true)
+            }
+            runCatching { File(clientDir, "Resources").deleteRecursively() }
+            sharedEngineMarker.writeText(engineStamp)
+        } else {
+            onLine("Engine files already in place — skipping the full copy.")
+        }
+        // Keep the mount point alive for proot's -b <content>/Resources:/root/ss14/Resources.
+        File(clientDir, "Resources").mkdirs()
+
         // v3: a v2 marker may have been written by builds that numbered manifest entries after
         // dropping .pdb, so their blobs were fetched for the wrong indices.
         val hash = "v3:" + contentHash?.trim().orEmpty().ifBlank { "manifest" }
-        val haveContent = marker.exists() &&
-            marker.readText().trim().equals(hash, ignoreCase = true) &&
+        val engineMatches = engineMarker.exists() && engineMarker.readText().trim() == engineStamp
+        // Stock engine resources are copied into each content tree; older builds could wipe them
+        // while refreshing content, so treat them as part of a valid cached installation.
+        val haveEngineResources = engineMatches &&
+            File(resources, "Shaders/Internal/default-sprite.swsl").exists() &&
+            File(resources, "EngineFonts/NotoSans/NotoSans-Regular.ttf").exists()
+        val hashMatches = marker.exists() && marker.readText().trim().equals(hash, ignoreCase = true)
+        val haveContent = hashMatches &&
+            haveEngineResources &&
             File(resources, "Assemblies/Content.Client.dll").exists() &&
             isValidResourceManifest(File(resources, "manifest.yml"))
 
         if (!haveContent) {
-            onLine("Clearing content for reinstall…")
+            if (hashMatches) {
+                onLine("Refreshing cached content for engine update…")
+            } else {
+                onLine("Preparing content cache for this server…")
+            }
             resources.deleteRecursively()
-            // .ss14-blobs is content-addressed: keep it across server updates so only the
-            // blobs that actually changed are downloaded again.
-            onLine("Reusing cached blobs where possible…")
-        }
-
-        val engineStamp = engineDir.absolutePath
-        val engineMarker = File(clientDir, ".engine-path")
-        if (engineMarker.exists() && engineMarker.readText().trim() == engineStamp) {
-            onLine("Engine files already in place — skipping the full copy.")
-        } else {
-            onLine("Syncing engine to /root/ss14…")
-            engineDir.copyRecursively(clientDir, overwrite = true)
+            marker.delete()
+            resources.mkdirs()
+            // Engine resources live inside Resources too; copy them before materializing server
+            // content so the content directory is a complete /root/ss14/Resources tree.
+            val engineResources = File(engineDir, "Resources")
+            if (engineResources.isDirectory) {
+                engineResources.copyRecursively(resources, overwrite = true)
+            }
             engineMarker.writeText(engineStamp)
+            onLine("Reusing cached blobs where possible…")
         }
 
         val useZip = !contentUrl.isNullOrBlank()
         val useManifest = !manifestUrl.isNullOrBlank() && !manifestDownloadUrl.isNullOrBlank()
+        var currentHashes: Set<String>? = if (haveContent) readHashSet(hashesFile) else null
         if (haveContent) {
             onLine("Content already installed ($hash).")
         } else if (useManifest) {
@@ -651,8 +740,11 @@ class LinuxEnvironment(
             // download answers 401. The zip is kept as a fallback for servers without a manifest.
             var done = false
             try {
-                downloadViaManifest(resources, manifestUrl!!, manifestDownloadUrl!!, onProgress, onLine)
+                val hashes = downloadViaManifest(resources, manifestUrl!!, manifestDownloadUrl!!, onProgress, onLine)
+                if (cancelRequested) throw IOException("Cancelled by user")
+                hashesFile.writeText(hashes.joinToString("\n"))
                 marker.writeText(hash)
+                currentHashes = hashes
                 done = true
             } catch (e: Exception) {
                 if (cancelRequested) throw IOException("Cancelled by user")
@@ -662,7 +754,10 @@ class LinuxEnvironment(
             if (!done) {
                 try {
                     onLine("Falling back to the content zip…")
-                    downloadZip(contentUrl!!, clientDir, onProgress, onLine)
+                    downloadZip(contentUrl!!, contentDir, onProgress, onLine)
+                    if (cancelRequested) throw IOException("Cancelled by user")
+                    hashesFile.delete()
+                    currentHashes = emptySet()
                     marker.writeText(hash)
                 } catch (e: Exception) {
                     if (cancelRequested) throw IOException("Cancelled by user")
@@ -671,7 +766,10 @@ class LinuxEnvironment(
             }
         } else if (useZip) {
             try {
-                downloadZip(contentUrl!!, clientDir, onProgress, onLine)
+                downloadZip(contentUrl!!, contentDir, onProgress, onLine)
+                if (cancelRequested) throw IOException("Cancelled by user")
+                hashesFile.delete()
+                currentHashes = emptySet()
                 marker.writeText(hash)
             } catch (e: Exception) {
                 if (cancelRequested) throw IOException("Cancelled by user")
@@ -684,11 +782,76 @@ class LinuxEnvironment(
         // A wrong manifest.yml is what made the client abort with exit 134 and leave a black window.
         val manifest = File(resources, "manifest.yml")
         if (manifest.exists() && !isValidResourceManifest(manifest)) {
+            // Drop the broken cached copy so the next attempt starts clean.
+            marker.delete()
             throw IOException(
                 "Server content is invalid: Resources/manifest.yml is not a YAML mapping. " +
                     "The server probably updated during the download — try again."
             )
         }
+
+        activeResources = resources
+        contentDir.setLastModified(System.currentTimeMillis())
+        evictOldContents(key, currentHashes, onLine)
+    }
+
+    /** Stable directory key per server content build; reuses one cache entry across launches. */
+    private fun contentCacheKey(
+        contentHash: String?,
+        manifestUrl: String?,
+        manifestDownloadUrl: String?,
+        contentUrl: String?
+    ): String {
+        val identity = if (!contentHash.isNullOrBlank()) {
+            contentHash.trim()
+        } else {
+            listOf(manifestUrl, manifestDownloadUrl, contentUrl).joinToString("|") { it.orEmpty() }
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(identity.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(24)
+    }
+
+    private fun readHashSet(file: File): Set<String> {
+        if (!file.isFile) return emptySet()
+        return runCatching {
+            file.readLines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * Keeps the most recently used content databases and drops blobs that are no longer
+     * referenced by any of them. Blobs shared between retained servers are preserved.
+     */
+    private fun evictOldContents(
+        currentKey: String,
+        currentHashes: Set<String>?,
+        onLine: (String) -> Unit
+    ) {
+        val dirs = contentsDir.listFiles()?.filter { it.isDirectory } ?: return
+        val current = dirs.firstOrNull { it.name == currentKey }
+        val others = dirs.filter { it.name != currentKey }.sortedByDescending { it.lastModified() }
+        val keepOthers = (MAX_CACHED_CONTENTS - 1).coerceAtLeast(0)
+        var evicted = 0
+        for (dir in others.drop(keepOthers)) {
+            if (runCatching { dir.deleteRecursively() }.getOrDefault(false)) evicted++
+        }
+        if (evicted > 0) onLine("Removed $evicted old cached server content(s)")
+
+        val retained = others.take(keepOthers) + listOfNotNull(current)
+        val keepBlobs = HashSet<String>()
+        for (dir in retained) {
+            if (dir.name == currentKey && currentHashes != null) {
+                keepBlobs.addAll(currentHashes)
+            } else {
+                keepBlobs.addAll(readHashSet(File(dir, ".hashes")))
+            }
+        }
+        var removed = 0
+        blobDir.listFiles()?.forEach { file ->
+            if (file.name !in keepBlobs && file.delete()) removed++
+        }
+        if (removed > 0) onLine("Removed $removed unreferenced cached blobs")
     }
 
     /**
@@ -715,6 +878,7 @@ class LinuxEnvironment(
         try {
             onLine("Downloading server content (zip)…")
             download(url, zip, onProgress)
+            if (cancelRequested) throw IOException("Cancelled by user")
             onLine("Extracting content…")
             extractZip(zip, clientDir)
         } finally {
@@ -728,12 +892,12 @@ class LinuxEnvironment(
         manifestDownloadUrl: String,
         onProgress: (Long, Long) -> Unit,
         onLine: (String) -> Unit
-    ) {
+    ): Set<String> {
         try {
-            val blobDir = File(rootfsDir, "root/.ss14-blobs")
             blobDir.mkdirs()
             val hashToPaths = ensureBlobs(blobDir, manifestUrl, manifestDownloadUrl, onProgress, onLine)
             materializeBlobs(blobDir, resources, hashToPaths, onLine)
+            return hashToPaths.keys
         } catch (e: Exception) {
             if (cancelRequested) throw IOException("Cancelled by user")
             onLine("Could not download content: ${e.message}")
@@ -749,13 +913,21 @@ class LinuxEnvironment(
         onLine: (String) -> Unit
     ): Map<String, List<String>> = withContext(Dispatchers.IO) {
         onLine("Downloading content manifest…")
-        val manifestText = contentHttp.newCall(
+        val manifestCall = contentHttp.newCall(
             Request.Builder().url(manifestUrl).withContentAuth().build()
-        ).execute().use { resp ->
-            if (resp.code == 401 || resp.code == 403) throw contentAuthRequired(resp.code)
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading manifest")
-            resp.body?.string() ?: throw IOException("Empty content manifest")
+        )
+        activeCalls += manifestCall
+        val manifestText = try {
+            if (cancelRequested) throw IOException("Cancelled by user")
+            manifestCall.execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403) throw contentAuthRequired(resp.code)
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading manifest")
+                resp.body?.string() ?: throw IOException("Empty content manifest")
+            }
+        } finally {
+            activeCalls.remove(manifestCall)
         }
+        if (cancelRequested) throw IOException("Cancelled by user")
         val lines = manifestText.lineSequence().toList()
         if (lines.firstOrNull()?.trim() != "Robust Content Manifest 1")
             throw IOException("Unknown content manifest format")
@@ -819,11 +991,11 @@ class LinuxEnvironment(
             batches += todoHashes.subList(start, end) to todoIndices.subList(start, end)
             start = end
         }
-        activeCalls.clear()
         onLine("Downloading ${todoHashes.size} blobs in ${batches.size} parallel batches…")
         try {
             batches.map { (hashes, indices) ->
                 async(Dispatchers.IO) {
+                    if (cancelRequested) throw IOException("Cancelled by user")
                     val bodyBytes = ByteArray(indices.size * 4)
                     val bb = ByteBuffer.wrap(bodyBytes).order(ByteOrder.LITTLE_ENDIAN)
                     indices.forEach { bb.putInt(it) }
@@ -836,40 +1008,50 @@ class LinuxEnvironment(
                         .build()
                     val call = contentHttp.newCall(request)
                     activeCalls += call
-                    if (cancelRequested) throw IOException("Cancelled by user")
-                    call.execute().use { resp ->
-                        if (resp.code == 401 || resp.code == 403) throw contentAuthRequired(resp.code)
-                        if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading content")
-                        if (resp.header("Content-Encoding")?.contains("zstd") == true)
-                            throw IOException("Unexpected streaming zstd response")
-                        val data = DataInputStream(BufferedInputStream(resp.body?.byteStream()!!, 1 shl 20))
-                        val flags = data.readIntLe()
-                        val preCompressed = (flags and 1) != 0
-                        var seen = 0
-                        for (hash in hashes) {
-                            if (cancelRequested) throw IOException("Cancelled by user")
-                            val length = data.readIntLe().toLong()
-                            val compLen = if (preCompressed) data.readIntLe().toLong() else 0L
-                            val storeRaw = !preCompressed || compLen == 0L
-                            val target = if (storeRaw) File(blobDir, hash) else File(blobDir, "$hash.zst")
-                            val part = File(blobDir, target.name + ".part")
-                            FileOutputStream(part).use { out -> copyN(data, out, if (storeRaw) length else compLen) }
-                            target.delete()
-                            part.renameTo(target)
+                    try {
+                        if (cancelRequested) throw IOException("Cancelled by user")
+                        call.execute().use { resp ->
+                            if (resp.code == 401 || resp.code == 403) throw contentAuthRequired(resp.code)
+                            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading content")
+                            if (resp.header("Content-Encoding")?.contains("zstd") == true)
+                                throw IOException("Unexpected streaming zstd response")
+                            val data = DataInputStream(BufferedInputStream(resp.body?.byteStream()!!, 1 shl 20))
+                            val flags = data.readIntLe()
+                            val preCompressed = (flags and 1) != 0
+                            var seen = 0
+                            for (hash in hashes) {
+                                if (cancelRequested) throw IOException("Cancelled by user")
+                                val length = data.readIntLe().toLong()
+                                val compLen = if (preCompressed) data.readIntLe().toLong() else 0L
+                                val storeRaw = !preCompressed || compLen == 0L
+                                val target = if (storeRaw) File(blobDir, hash) else File(blobDir, "$hash.zst")
+                                val part = File(blobDir, target.name + ".part")
+                                try {
+                                    FileOutputStream(part).use { out -> copyN(data, out, if (storeRaw) length else compLen) }
+                                    if (cancelRequested) throw IOException("Cancelled by user")
+                                    target.delete()
+                                    part.renameTo(target)
+                                } catch (e: Exception) {
+                                    part.delete()
+                                    throw e
+                                }
 
-                            val downloaded = totalBytes.addAndGet(length)
-                            val previous = lastReport.get()
-                            if (downloaded - previous >= 8L * 1024 * 1024 &&
-                                lastReport.compareAndSet(previous, downloaded)
-                            ) onProgress(downloaded, 0L)
-                            if (++seen % 512 == 0)
-                                onLine("Downloaded ~${downloaded / (1024 * 1024)} MB of ${todoHashes.size} blobs")
+                                val downloaded = totalBytes.addAndGet(length)
+                                val previous = lastReport.get()
+                                if (downloaded - previous >= 8L * 1024 * 1024 &&
+                                    lastReport.compareAndSet(previous, downloaded)
+                                ) onProgress(downloaded, 0L)
+                                if (++seen % 512 == 0)
+                                    onLine("Downloaded ~${downloaded / (1024 * 1024)} MB of ${todoHashes.size} blobs")
+                            }
                         }
+                    } finally {
+                        activeCalls.remove(call)
                     }
                 }
             }.awaitAll()
         } finally {
-            activeCalls.clear()
+            // Every call unregisters itself; nothing needs clearing globally here.
         }
         onProgress(totalBytes.get(), 0L)
         onLine("Download complete: ~${totalBytes.get() / (1024 * 1024)} MB.")
@@ -901,9 +1083,11 @@ class LinuxEnvironment(
         val done = java.util.concurrent.atomic.AtomicInteger(0)
         val jobs = hashToPaths.flatMap { (hash, paths) -> paths.map { hash to it } }
         for (batch in jobs.chunked(256)) {
+            if (cancelRequested) throw IOException("Cancelled by user")
             coroutineScope {
                 batch.map { (hash, path) ->
                     async(Dispatchers.IO) {
+                        if (cancelRequested) throw IOException("Cancelled by user")
                         val blob = File(blobDir, hash)
                         if (!blob.exists()) throw IOException("Missing blob $hash")
                         val target = safeChild(resources, path)
@@ -924,16 +1108,8 @@ class LinuxEnvironment(
                 onLine("Materializing: ${done.get()}/$total")
             }
         }
-        // Drop blobs from older server versions so the cache stays bounded.
-        val keep = hashToPaths.keys
-        var removed = 0
-        blobDir.listFiles()?.forEach { file ->
-            if (file.name !in keep) {
-                file.delete()
-                removed++
-            }
-        }
-        if (removed > 0) onLine("Removed $removed obsolete cached blobs")
+        // Blob cleanup is done by evictOldContents() after all retained content databases are
+        // known; deleting unreferenced blobs here would wipe other servers' cached blobs.
     }
 
     private fun hasBlob(blobDir: File, hash: String): Boolean =
@@ -943,6 +1119,7 @@ class LinuxEnvironment(
         val buf = ByteArray(64 * 1024)
         var remaining = count
         while (remaining > 0) {
+            if (cancelRequested) throw IOException("Cancelled by user")
             val toRead = minOf(remaining, buf.size.toLong()).toInt()
             val n = input.read(buf, 0, toRead)
             if (n < 0) throw IOException("Unexpected end of content stream")
@@ -1060,31 +1237,99 @@ class LinuxEnvironment(
         }
     }
 
+    /**
+     * proot's seccomp acceleration is faster, but some Android kernels/device combinations cannot
+     * use it (the launcher historically always set PROOT_NO_SECCOMP=1 as a workaround). Probe
+     * once with a tiny command under a timeout and fall back safely if it fails or hangs.
+     */
+    @Volatile
+    private var prootNoSeccomp: Boolean? = null
+
+    private fun prootNeedsNoSeccomp(): Boolean {
+        prootNoSeccomp?.let { return it }
+        synchronized(this) {
+            prootNoSeccomp?.let { return it }
+            val needs = probeProotSeccomp()
+            prootNoSeccomp = needs
+            return needs
+        }
+    }
+
+    private fun probeProotSeccomp(): Boolean {
+        val command = buildProotCommand(listOf("/bin/echo", "ok"), emptyMap(), fakeRoot = false)
+        val pb = ProcessBuilder(command)
+        pb.redirectErrorStream(true)
+        pb.environment().apply {
+            put("LD_LIBRARY_PATH", prootDir.absolutePath)
+            put("PROOT_TMP_DIR", tmpDir.absolutePath)
+            put("PROOT_LOADER", prootLoader)
+            put("TMPDIR", tmpDir.absolutePath)
+            remove("PROOT_NO_SECCOMP")
+        }
+        var process: Process? = null
+        return try {
+            val p = pb.start()
+            process = p
+            runCatching { p.outputStream.close() }
+            val finished = p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                runCatching { p.destroyForcibly() }
+                runCatching { p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) }
+                Log.w("SS14Linux", "proot seccomp probe timed out; using PROOT_NO_SECCOMP=1")
+                true
+            } else if (p.exitValue() == 0) {
+                Log.i("SS14Linux", "proot seccomp probe passed; using seccomp")
+                false
+            } else {
+                Log.w("SS14Linux", "proot seccomp probe failed (exit ${p.exitValue()}); using PROOT_NO_SECCOMP=1")
+                true
+            }
+        } catch (e: Exception) {
+            Log.w("SS14Linux", "proot seccomp probe error (${e.message}); using PROOT_NO_SECCOMP=1")
+            true
+        } finally {
+            runCatching { process?.inputStream?.close() }
+        }
+    }
+
     suspend fun exec(
         inner: List<String>,
         onLine: (String) -> Unit,
         extraEnv: Map<String, String> = emptyMap(),
         fakeRoot: Boolean = true,
-        trackGame: Boolean = false
+        trackGame: Boolean = false,
+        cancelable: Boolean = true,
+        isCancelled: () -> Boolean = { false }
     ): Int = withContext(Dispatchers.IO) {
         if (!isReady()) throw IOException("Linux environment is not installed")
+        if (cancelable && (cancelRequested || isCancelled())) throw IOException("Cancelled by user")
         baseDir.mkdirs()
         tmpDir.mkdirs()
 
         val command = buildProotCommand(inner, extraEnv, fakeRoot)
         Log.i("SS14Linux", "exec: " + command.joinToString(" "))
+        val noSeccomp = prootNeedsNoSeccomp()
         val processBuilder = ProcessBuilder(command)
         processBuilder.redirectErrorStream(true)
         processBuilder.environment().apply {
             put("LD_LIBRARY_PATH", prootDir.absolutePath)
             put("PROOT_TMP_DIR", tmpDir.absolutePath)
-            put("PROOT_NO_SECCOMP", "1")
+            if (noSeccomp) put("PROOT_NO_SECCOMP", "1") else remove("PROOT_NO_SECCOMP")
             put("PROOT_LOADER", prootLoader)
             put("TMPDIR", tmpDir.absolutePath)
         }
 
         val process = processBuilder.start()
         if (trackGame) gameProcess = process
+        val tracked = cancelable || trackGame
+        if (tracked) {
+            activeProcesses += process
+            // Covers a cancel that raced with ProcessBuilder.start(): the flag is set before
+            // the process handle is published, so either this check or requestCancel kills it.
+            if (cancelRequested || isCancelled()) {
+                runCatching { process.destroyForcibly() }
+            }
+        }
         try {
             runCatching { process.outputStream.close() }
             process.inputStream.bufferedReader().use { reader ->
@@ -1095,6 +1340,7 @@ class LinuxEnvironment(
             exitCode
         } finally {
             if (gameProcess === process) gameProcess = null
+            if (tracked) activeProcesses.remove(process)
         }
     }
 
@@ -1108,9 +1354,14 @@ class LinuxEnvironment(
             "--link2symlink"
         )
         if (fakeRoot) command.add("-0")
+        command.addAll(listOf("-r", rootfsDir.absolutePath))
+        val boundResources = activeResources
+        if (boundResources != null && boundResources.isDirectory) {
+            File(clientDir, "Resources").mkdirs()
+            command.addAll(listOf("-b", "${boundResources.absolutePath}:/root/ss14/Resources"))
+        }
         command.addAll(
             listOf(
-                "-r", rootfsDir.absolutePath,
                 "-b", "/dev",
                 "-b", "/proc",
                 "-b", "/sys",
@@ -1168,27 +1419,36 @@ class LinuxEnvironment(
         destination: File,
         onProgress: (Long, Long) -> Unit
     ) {
+        if (cancelRequested) throw IOException("Cancelled by user")
         val request = Request.Builder().url(url).withContentAuth().build()
-        http.newCall(request).execute().use { response ->
-            if (response.code == 401 || response.code == 403) throw contentAuthRequired(response.code)
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} downloading $url")
-            val body = response.body ?: throw IOException("Empty response downloading $url")
-            val total = body.contentLength()
+        val call = http.newCall(request)
+        activeCalls += call
+        try {
+            call.execute().use { response ->
+                if (response.code == 401 || response.code == 403) throw contentAuthRequired(response.code)
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code} downloading $url")
+                val body = response.body ?: throw IOException("Empty response downloading $url")
+                val total = body.contentLength()
 
-            FileOutputStream(destination).use { output ->
-                body.byteStream().use { input ->
-                    val buffer = ByteArray(128 * 1024)
-                    var downloaded = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        onProgress(downloaded, total)
+                FileOutputStream(destination).use { output ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(128 * 1024)
+                        var downloaded = 0L
+                        while (true) {
+                            if (cancelRequested) throw IOException("Cancelled by user")
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            onProgress(downloaded, total)
+                        }
+                        output.flush()
                     }
-                    output.flush()
                 }
             }
+        } finally {
+            activeCalls.remove(call)
+            if (cancelRequested) runCatching { destination.delete() }
         }
     }
 
@@ -1365,5 +1625,8 @@ class LinuxEnvironment(
         const val ZINK_MARKER = "$GPU_MESA_PREFIX/zink.ok"
         const val PANVK_MARKER = "$GPU_MESA_PREFIX/panvk.ok"
         const val TURNIP_MARKER = "$GPU_MESA_PREFIX/turnip.ok"
+
+        /** Recently used server content databases kept on disk (older ones are evicted LRU). */
+        const val MAX_CACHED_CONTENTS = 4
     }
 }

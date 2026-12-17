@@ -447,10 +447,59 @@ static void blit_rows(BlitJob *j) {
     }
 }
 
-static void *blit_worker(void *arg) {
-    blit_rows((BlitJob *) arg);
+// Persistent workers for large blits: creating four pthreads per frame cost more
+// than the blit itself. Three workers plus the calling render thread split the rows;
+// the pool is initialized once and reused for the lifetime of the process.
+enum { BLIT_POOL_WORKERS = 3 };
+
+typedef struct {
+    pthread_mutex_t call_mu;
+    pthread_mutex_t mu;
+    pthread_cond_t start_cond;
+    pthread_cond_t done_cond;
+    unsigned long generation;
+    int pending;
+    int worker_ok[BLIT_POOL_WORKERS];
+    BlitJob jobs[BLIT_POOL_WORKERS];
+} BlitPool;
+
+static BlitPool blit_pool = {
+    .call_mu = PTHREAD_MUTEX_INITIALIZER,
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .start_cond = PTHREAD_COND_INITIALIZER,
+    .done_cond = PTHREAD_COND_INITIALIZER,
+};
+
+static void *blit_pool_worker(void *arg) {
+    int idx = (int) (intptr_t) arg;
+    unsigned long seen = 0;
+    pthread_mutex_lock(&blit_pool.mu);
+    for (;;) {
+        while (blit_pool.generation == seen) {
+            pthread_cond_wait(&blit_pool.start_cond, &blit_pool.mu);
+        }
+        seen = blit_pool.generation;
+        BlitJob job = blit_pool.jobs[idx];
+        pthread_mutex_unlock(&blit_pool.mu);
+        blit_rows(&job);
+        pthread_mutex_lock(&blit_pool.mu);
+        if (--blit_pool.pending == 0) pthread_cond_signal(&blit_pool.done_cond);
+    }
     return NULL;
 }
+
+static void blit_pool_init(void) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    for (int i = 0; i < BLIT_POOL_WORKERS; i++) {
+        pthread_t t;
+        blit_pool.worker_ok[i] = pthread_create(&t, &attr, blit_pool_worker, (void *) (intptr_t) i) == 0;
+    }
+    pthread_attr_destroy(&attr);
+}
+
+static pthread_once_t blit_pool_once = PTHREAD_ONCE_INIT;
 
 JNIEXPORT void JNICALL FN(windowBlit)(JNIEnv *env, jclass cls, jlong ptr, jlong store, jint dx, jint dy, jint dw, jint dh,
                                       jboolean opaque) {
@@ -473,24 +522,42 @@ JNIEXPORT void JNICALL FN(windowBlit)(JNIEnv *env, jclass cls, jlong ptr, jlong 
 
     int rows = y1 - y0;
     if (rows >= 16 && (x1 - x0) >= 256) {
-        enum { N = 4 };
-        pthread_t created[N];
-        BlitJob jobs[N];
-        int ncreated = 0;
-        for (int i = 0; i < N; i++) {
-            jobs[i] = job;
-            jobs[i].y0 = y0 + rows * i / N;
-            jobs[i].y1 = y0 + rows * (i + 1) / N;
-            if (i + 1 < N && pthread_create(&created[ncreated], NULL, blit_worker, &jobs[i]) == 0) {
-                ncreated++;
-            } else {
-                blit_rows(&jobs[i]); // last chunk (or failed create) on this thread
-            }
+        pthread_once(&blit_pool_once, blit_pool_init);
+        pthread_mutex_lock(&blit_pool.call_mu);
+        pthread_mutex_lock(&blit_pool.mu);
+        int nw = 0;
+        int ids[BLIT_POOL_WORKERS];
+        for (int i = 0; i < BLIT_POOL_WORKERS; i++) {
+            if (blit_pool.worker_ok[i]) ids[nw++] = i;
         }
-        for (int i = 0; i < ncreated; i++) pthread_join(created[i], NULL);
-    } else {
-        blit_rows(&job);
+        if (nw > 0) {
+            int chunks = nw + 1;
+            for (int k = 0; k < nw; k++) {
+                BlitJob j = job;
+                j.y0 = y0 + rows * k / chunks;
+                j.y1 = y0 + rows * (k + 1) / chunks;
+                blit_pool.jobs[ids[k]] = j;
+            }
+            blit_pool.pending = nw;
+            blit_pool.generation++;
+            pthread_cond_broadcast(&blit_pool.start_cond);
+            pthread_mutex_unlock(&blit_pool.mu);
+
+            BlitJob last = job;
+            last.y0 = y0 + rows * nw / chunks;
+            last.y1 = y1;
+            blit_rows(&last);
+
+            pthread_mutex_lock(&blit_pool.mu);
+            while (blit_pool.pending > 0) pthread_cond_wait(&blit_pool.done_cond, &blit_pool.mu);
+            pthread_mutex_unlock(&blit_pool.mu);
+            pthread_mutex_unlock(&blit_pool.call_mu);
+            return;
+        }
+        pthread_mutex_unlock(&blit_pool.mu);
+        pthread_mutex_unlock(&blit_pool.call_mu);
     }
+    blit_rows(&job);
 }
 
 JNIEXPORT void JNICALL FN(windowEnd)(JNIEnv *env, jclass cls, jlong ptr) {

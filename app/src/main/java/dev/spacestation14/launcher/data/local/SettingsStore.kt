@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.spacestation14.launcher.Config
+import dev.spacestation14.launcher.data.model.HubServerListEntry
+import dev.spacestation14.launcher.data.model.mergeFavoriteMetadata
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -25,6 +27,8 @@ data class AppSettings(
     val controlsEnabled: Boolean = true,
     val launchCommand: String = "",
     val favoriteServers: Set<String> = emptySet(),
+    /** Last known hub entry for each favorite, so offline favorites stay visible. */
+    val favoriteEntries: Map<String, HubServerListEntry> = emptyMap(),
     val resolution: String = "960x540",
     val gpuAcceleration: Boolean = true,
     val language: String = "system",
@@ -45,7 +49,9 @@ data class AppSettings(
     /** Game audio (PulseAudio + OpenAL) is independent of the performance switch. */
     val gameAudio: Boolean = true,
     /** Show a small FPS counter over the game. Off by default. */
-    val fpsCounter: Boolean = false
+    val fpsCounter: Boolean = false,
+    /** Show the developer's welcome dialog when the launcher starts. */
+    val showWelcome: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -57,6 +63,7 @@ class SettingsStore(private val context: Context) {
         val CONTROLS_ENABLED = booleanPreferencesKey("controls_enabled")
         val LAUNCH_COMMAND = stringPreferencesKey("launch_command")
         val FAVORITE_SERVERS = stringSetPreferencesKey("favorite_servers")
+        val FAVORITE_SERVER_DATA = stringPreferencesKey("favorite_servers_data")
         val RESOLUTION = stringPreferencesKey("resolution")
         val GPU_ACCELERATION = booleanPreferencesKey("gpu_acceleration")
         val LANGUAGE = stringPreferencesKey("language")
@@ -71,19 +78,28 @@ class SettingsStore(private val context: Context) {
         val HAND_BUTTON = booleanPreferencesKey("hand_button")
         val GAME_AUDIO = booleanPreferencesKey("game_audio")
         val FPS_COUNTER = booleanPreferencesKey("fps_counter")
+        val SHOW_WELCOME = booleanPreferencesKey("show_welcome")
         val KEYBOARD = stringPreferencesKey("keyboard_settings")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data
         .catch { emit(emptyPreferences()) }
         .map { prefs ->
+            val favoriteAddresses = prefs[Keys.FAVORITE_SERVERS] ?: emptySet()
+            val storedFavorites = decodeFavoriteEntries(prefs[Keys.FAVORITE_SERVER_DATA])
+            val favoriteEntries = buildMap {
+                favoriteAddresses.forEach { address ->
+                    put(address, storedFavorites[address] ?: HubServerListEntry(address = address))
+                }
+            }
             AppSettings(
                 hubUrl = prefs[Keys.HUB_URL] ?: Config.HUB_URL,
                 platform = prefs[Keys.PLATFORM],
                 gameUrl = prefs[Keys.GAME_URL] ?: "",
                 controlsEnabled = prefs[Keys.CONTROLS_ENABLED] ?: true,
                 launchCommand = prefs[Keys.LAUNCH_COMMAND] ?: "",
-                favoriteServers = prefs[Keys.FAVORITE_SERVERS] ?: emptySet(),
+                favoriteServers = favoriteEntries.keys,
+                favoriteEntries = favoriteEntries,
                 resolution = prefs[Keys.RESOLUTION] ?: "960x540",
                 gpuAcceleration = prefs[Keys.GPU_ACCELERATION] ?: true,
                 language = prefs[Keys.LANGUAGE] ?: "system",
@@ -97,7 +113,8 @@ class SettingsStore(private val context: Context) {
                 contentPass = prefs[Keys.CONTENT_PASS] ?: "",
                 handButton = prefs[Keys.HAND_BUTTON] ?: true,
                 gameAudio = prefs[Keys.GAME_AUDIO] ?: true,
-                fpsCounter = prefs[Keys.FPS_COUNTER] ?: false
+                fpsCounter = prefs[Keys.FPS_COUNTER] ?: false,
+                showWelcome = prefs[Keys.SHOW_WELCOME] ?: true
             )
         }
 
@@ -126,11 +143,43 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.LAUNCH_COMMAND] = command.trim() }
     }
 
-    suspend fun toggleFavorite(address: String) {
+    suspend fun toggleFavorite(entry: HubServerListEntry) {
         context.settingsDataStore.edit { prefs ->
             val current = prefs[Keys.FAVORITE_SERVERS] ?: emptySet()
-            prefs[Keys.FAVORITE_SERVERS] =
-                if (current.contains(address)) current - address else current + address
+            val stored = decodeFavoriteEntries(prefs[Keys.FAVORITE_SERVER_DATA]).toMutableMap()
+            if (current.contains(entry.address)) {
+                prefs[Keys.FAVORITE_SERVERS] = current - entry.address
+                stored.remove(entry.address)
+            } else {
+                prefs[Keys.FAVORITE_SERVERS] = current + entry.address
+                stored[entry.address] = entry.mergeFavoriteMetadata(stored[entry.address])
+            }
+            prefs[Keys.FAVORITE_SERVER_DATA] = favoriteJson.encodeToString(stored.values.toList())
+        }
+    }
+
+    /** Refresh the saved metadata of favorites that are online, keeping offline ones intact. */
+    suspend fun syncFavoriteEntries(servers: List<HubServerListEntry>) {
+        if (servers.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val favoriteAddresses = prefs[Keys.FAVORITE_SERVERS] ?: return@edit
+            if (favoriteAddresses.isEmpty()) return@edit
+            val live = servers.associateBy { it.address }
+            val stored = decodeFavoriteEntries(prefs[Keys.FAVORITE_SERVER_DATA]).toMutableMap()
+            var changed = false
+            val orphans = stored.keys.toList().filter { it !in favoriteAddresses }
+            orphans.forEach { stored.remove(it); changed = true }
+            favoriteAddresses.forEach { address ->
+                val entry = live[address] ?: return@forEach
+                val merged = entry.mergeFavoriteMetadata(stored[address])
+                if (stored[address] != merged) {
+                    stored[address] = merged
+                    changed = true
+                }
+            }
+            if (changed) {
+                prefs[Keys.FAVORITE_SERVER_DATA] = favoriteJson.encodeToString(stored.values.toList())
+            }
         }
     }
 
@@ -151,6 +200,14 @@ class SettingsStore(private val context: Context) {
     }
 
     private val keyboardJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val favoriteJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private fun decodeFavoriteEntries(raw: String?): Map<String, HubServerListEntry> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            favoriteJson.decodeFromString<List<HubServerListEntry>>(raw)
+        }.getOrDefault(emptyList()).associateBy { it.address }
+    }
 
     val keyboardSettings: Flow<KeyboardSettings> = context.settingsDataStore.data
         .catch { emit(emptyPreferences()) }
@@ -201,6 +258,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setFpsCounter(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.FPS_COUNTER] = enabled }
+    }
+
+    suspend fun setShowWelcome(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SHOW_WELCOME] = enabled }
     }
 
     /** Wipe every stored preference so the launcher falls back to its built-in defaults. */

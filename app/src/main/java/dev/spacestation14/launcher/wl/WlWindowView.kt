@@ -106,6 +106,9 @@ class WlWindowView(
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
         applyFixedSize()
+        // On return from the background Android delivers surfaceCreated before surfaceChanged;
+        // attach right away so pending frame callbacks can resume (attach dedupes the follow-up).
+        if (surfaceW > 0 && surfaceH > 0) attachAndConfigure()
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {

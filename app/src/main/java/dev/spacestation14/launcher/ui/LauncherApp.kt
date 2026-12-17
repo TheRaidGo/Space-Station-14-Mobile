@@ -1,6 +1,7 @@
 package dev.spacestation14.launcher.ui
 
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -18,20 +19,28 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -39,11 +48,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import dev.spacestation14.launcher.Config
 import dev.spacestation14.launcher.R
 import dev.spacestation14.launcher.di.AppContainer
 import dev.spacestation14.launcher.i18n.Key
 import dev.spacestation14.launcher.i18n.LocalStrings
 import dev.spacestation14.launcher.i18n.Strings
+import dev.spacestation14.launcher.ui.components.AngleShape
+import dev.spacestation14.launcher.ui.components.PurpleHeart
 import dev.spacestation14.launcher.ui.components.Ss14Button
 import dev.spacestation14.launcher.ui.components.Ss14ConfirmDialog
 import dev.spacestation14.launcher.ui.components.Ss14GoldLine
@@ -80,13 +92,29 @@ fun LauncherApp(container: AppContainer) {
     val account by container.accountRepository.account.collectAsStateWithLifecycle(initialValue = null)
     val launchState by container.launchController.state.collectAsStateWithLifecycle()
     val gameStarted by container.launchController.gameStarted.collectAsStateWithLifecycle()
+    val settings by container.settingsStore.settings.collectAsStateWithLifecycle(initialValue = null)
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    var showWelcome by rememberSaveable { mutableStateOf(true) }
 
-    LaunchedEffect(gameStarted) {
-        if (gameStarted > 0L) {
+    LaunchedEffect(settings?.showWelcome) {
+        if (settings?.showWelcome == false) showWelcome = false
+    }
+
+    // Only start the game window from a RESUMED launcher: Android blocks background activity
+    // starts, which is why the game sometimes ran with no window. If the launcher was paused
+    // when the game became ready, this runs as soon as the user returns to the launcher.
+    LaunchedEffect(gameStarted, lifecycleState) {
+        if (gameStarted <= 0L) return@LaunchedEffect
+        if (!lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        if (container.linuxEnvironment.isGameRunning) {
             container.launchController.dismiss()
-            GameActivity.start(context, container.launchController.currentTitle)
-            // Acknowledge the one-shot event: a recomposed launcher must not open a second window.
+            android.util.Log.i("SS14Run", "launcher RESUMED: starting GameActivity")
+            val opened = GameActivity.start(context, container.launchController.currentTitle)
+            if (opened) container.launchController.consumeGameStarted()
+        } else {
+            android.util.Log.i("SS14Run", "client is not running; dropping stale gameStarted event")
             container.launchController.consumeGameStarted()
         }
     }
@@ -153,9 +181,8 @@ fun LauncherApp(container: AppContainer) {
                             container = container,
                             address = address,
                             onBack = { navController.popBackStack() },
-                            onPlayInLauncher = { connect ->
-                                container.pendingConnect = connect
-                                navigate("linux")
+                            onPlayInLauncher = { connect, title ->
+                                container.launchController.start(connect, title)
                             }
                         )
                     }
@@ -181,6 +208,81 @@ fun LauncherApp(container: AppContainer) {
 
         LaunchOverlay(container.launchController, launchState)
         OpenUrlConfirmDialog(container.openUrlRequests)
+        if (showWelcome && settings?.showWelcome == true) {
+            WelcomeDialog(
+                onBoosty = { openUrl(context, Config.BOOSTY_URL) },
+                onDismiss = { showWelcome = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun WelcomeDialog(
+    onBoosty: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val s = LocalStrings.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = AngleShape(16.dp),
+            color = Ss14Colors.Popup,
+            contentColor = Ss14Colors.Foreground,
+            border = BorderStroke(1.dp, Ss14Colors.NanoGold.copy(alpha = 0.45f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                PurpleHeart(heartSize = 56.dp)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = s[Key.WELCOME_TITLE],
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Ss14Colors.NanoGold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(10.dp))
+                Ss14GoldLine(Modifier.padding(horizontal = 28.dp))
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = s[Key.WELCOME_MESSAGE],
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Ss14Colors.Foreground,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(18.dp))
+                Ss14Button(
+                    text = "",
+                    onClick = {
+                        onBoosty()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    big = true,
+                    content = {
+                        Image(
+                            painter = painterResource(R.drawable.ic_boosty),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = s[Key.WELCOME_BOOSTY],
+                            color = Ss14Colors.Foreground,
+                            fontSize = 17.sp
+                        )
+                    }
+                )
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = onDismiss) {
+                    Text(s[Key.CLOSE], color = Ss14Colors.SubText)
+                }
+            }
+        }
     }
 }
 
@@ -208,7 +310,19 @@ private fun AppHeader(accountName: String?, onAccount: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Ss14Button(
                     text = "",
-                    onClick = { pending = { openUrl(context, "https://discord.gg/ss14") } },
+                    onClick = { pending = { openUrl(context, Config.BOOSTY_URL) } },
+                    horizontalPadding = 8.dp,
+                    content = {
+                        Image(
+                            painter = painterResource(R.drawable.ic_boosty),
+                            contentDescription = s[Key.WELCOME_BOOSTY],
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                )
+                Ss14Button(
+                    text = "",
+                    onClick = { pending = { openUrl(context, Config.DISCORD_URL) } },
                     horizontalPadding = 8.dp,
                     content = {
                         Image(
@@ -220,7 +334,7 @@ private fun AppHeader(accountName: String?, onAccount: () -> Unit) {
                 )
                 Ss14Button(
                     text = "",
-                    onClick = { pending = { openUrl(context, "https://spacestation14.com") } },
+                    onClick = { pending = { openUrl(context, Config.WEBSITE_URL) } },
                     horizontalPadding = 8.dp,
                     content = {
                         Image(

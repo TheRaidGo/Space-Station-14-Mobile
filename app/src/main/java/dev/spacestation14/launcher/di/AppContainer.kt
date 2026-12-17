@@ -81,34 +81,4 @@ class AppContainer(context: Context) {
             logArchive
         )
     }
-
-    @Volatile
-    var pendingConnect: String? = null
-
-    @Volatile
-    var pendingEngineVersion: String? = null
-
-    @Volatile
-    var pendingContentUrl: String? = null
-
-    @Volatile
-    var pendingManifestHash: String? = null
-
-    @Volatile
-    var pendingBuildVersion: String? = null
-
-    @Volatile
-    var pendingForkId: String? = null
-
-    @Volatile
-    var pendingManifestUrl: String? = null
-
-    @Volatile
-    var pendingManifestDownloadUrl: String? = null
-
-    @Volatile
-    var pendingDownloadUrl: String? = null
-
-    @Volatile
-    var pendingBuildHash: String? = null
 }
