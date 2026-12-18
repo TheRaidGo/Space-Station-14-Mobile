@@ -95,6 +95,8 @@ class GameActivity : ComponentActivity() {
 
     private lateinit var voiceLauncher: ActivityResultLauncher<Intent>
     private var voiceConsumer: ((String) -> Unit)? = null
+    /** Set when the launcher itself finishes this window; its destruction must not cancel a newer run. */
+    @Volatile private var closingByController = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -197,8 +199,15 @@ class GameActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        Log.i("SS14Run", "GameActivity onDestroy")
+        Log.i("SS14Run", "GameActivity onDestroy (changingConfigs=$isChangingConfigurations closingByController=$closingByController)")
+        val stopClient = !isChangingConfigurations && !closingByController
         if (instance?.get() === this) instance = null
+        if (stopClient) {
+            runCatching {
+                val container = (application as SS14Application).container
+                container.launchController.onGameWindowDestroyed()
+            }.onFailure { Log.e("SS14Run", "failed to stop client on window close", it) }
+        }
         super.onDestroy()
     }
 
@@ -220,7 +229,10 @@ class GameActivity : ComponentActivity() {
 
         fun closeActive() {
             val activity = instance?.get() ?: return
-            activity.runOnUiThread { activity.finishAndRemoveTask() }
+            activity.runOnUiThread {
+                activity.closingByController = true
+                activity.finishAndRemoveTask()
+            }
         }
 
         private const val EXTRA_TITLE = "extra_title"

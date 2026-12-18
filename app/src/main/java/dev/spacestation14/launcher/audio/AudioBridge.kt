@@ -15,12 +15,14 @@ import java.io.FileInputStream
 class AudioBridge(private val fifo: File) {
 
     @Volatile private var running = false
-    private var thread: Thread? = null
+    @Volatile private var track: AudioTrack? = null
+    @Volatile private var input: FileInputStream? = null
+    @Volatile private var worker: Thread? = null
 
     fun start() {
         if (running) return
         running = true
-        thread = Thread({ loop() }, "ss14-audio").apply {
+        worker = Thread({ loop() }, "ss14-audio").apply {
             isDaemon = true
             start()
         }
@@ -28,11 +30,23 @@ class AudioBridge(private val fifo: File) {
 
     fun stop() {
         running = false
-        thread = null
+        // Release the AudioTrack right away; a blocked FIFO read must not keep the track
+        // alive after the game window is closed.
+        val activeTrack = track
+        track = null
+        runCatching { activeTrack?.pause() }
+        runCatching { activeTrack?.flush() }
+        runCatching { activeTrack?.stop() }
+        runCatching { activeTrack?.release() }
+        val activeInput = input
+        input = null
+        runCatching { activeInput?.close() }
+        worker?.interrupt()
+        worker = null
     }
 
     private fun loop() {
-        var track: AudioTrack? = null
+        var localTrack: AudioTrack? = null
         try {
             var waited = 0
             while (running && !fifo.exists() && waited < 300) {
@@ -69,15 +83,20 @@ class AudioBridge(private val fifo: File) {
                 .setBufferSizeInBytes(bufSize)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
+            localTrack = t
             track = t
+            if (!running) return
             t.play()
 
-            FileInputStream(fifo).use { input ->
+            val stream = FileInputStream(fifo)
+            input = stream
+            stream.use { source ->
                 val buf = ByteArray(SAMPLE_RATE * FRAME_BYTES / 50)
                 while (running) {
-                    val n = input.read(buf)
+                    val n = source.read(buf)
                     if (n < 0) break
                     if (n == 0) continue
+                    if (!running) break
                     var off = 0
                     while (off < n && running) {
                         val w = t.write(buf, off, n - off, AudioTrack.WRITE_BLOCKING)
@@ -92,8 +111,10 @@ class AudioBridge(private val fifo: File) {
         } catch (e: Exception) {
             Log.w(TAG, "audio bridge stopped: ${e.message}")
         } finally {
-            runCatching { track?.stop() }
-            runCatching { track?.release() }
+            if (track === localTrack) track = null
+            input = null
+            runCatching { localTrack?.stop() }
+            runCatching { localTrack?.release() }
         }
     }
 

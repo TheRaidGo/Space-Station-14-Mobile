@@ -625,7 +625,7 @@ fun SettingsScreen(container: AppContainer) {
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                s[Key.SETTINGS_VERSION].format(BuildConfig.VERSION_NAME),
+                s[Key.SETTINGS_VERSION].format(BuildConfig.DISPLAY_VERSION_NAME),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

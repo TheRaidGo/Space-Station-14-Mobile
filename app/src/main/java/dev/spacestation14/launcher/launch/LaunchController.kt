@@ -209,11 +209,52 @@ class LaunchController(
     }
 
     /**
-     * User acknowledged a client crash from the game window: close it, return to the launcher and
-     * clear the crash state. The full log stays in the archive.
+     * Stops the active client process, any in-flight launch work and the audio bridge.
+     * Used when the game window is closed/swiped away, not when switching to a new launch
+     * (the caller then decides whether to touch the UI state).
+     */
+    private fun stopRunningGame(closeWindow: Boolean) {
+        launchGeneration++
+        _gameStarted.value = 0L
+        linuxEnvironment.requestCancel()
+        job?.cancel()
+        engineManager.cancelActive()
+        linuxEnvironment.killGame()
+        pendingAddress = null
+        pendingTitle = null
+        gameActive = false
+        runningAddress = null
+        runCatching { audioBridge?.stop() }
+        audioBridge = null
+        if (closeWindow) runCatching { dev.spacestation14.launcher.ui.game.GameActivity.closeActive() }
+    }
+
+    /**
+     * The game window was destroyed by the user (closed or swiped out of recents): the
+     * guest process, audio track and launch pipeline must stop with it so the game cannot
+     * keep running invisibly in the background.
+     */
+    fun onGameWindowDestroyed() {
+        Log.i("SS14Run", "game window destroyed by user; stopping client")
+        stopRunningGame(closeWindow = false)
+        _state.update {
+            it.copy(
+                active = false,
+                finished = false,
+                crashed = false,
+                error = null,
+                exitCode = null,
+                fraction = null
+            )
+        }
+    }
+
+    /**
+     * User acknowledged a client crash (or stuck window) from the game window: stop whatever
+     * is still running, close it, return to the launcher and clear the end state.
      */
     fun exitGame() {
-        runCatching { dev.spacestation14.launcher.ui.game.GameActivity.closeActive() }
+        stopRunningGame(closeWindow = true)
         bringLauncherToFront()
         _state.update {
             it.copy(
@@ -221,7 +262,8 @@ class LaunchController(
                 finished = false,
                 crashed = false,
                 error = null,
-                exitCode = null
+                exitCode = null,
+                fraction = null
             )
         }
     }

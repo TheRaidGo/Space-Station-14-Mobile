@@ -28,6 +28,7 @@ import java.nio.file.Paths
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 class LinuxEnvironment(
@@ -696,7 +697,9 @@ class LinuxEnvironment(
         File(clientDir, "Resources").mkdirs()
 
         // v3: a v2 marker may have been written by builds that numbered manifest entries after
-        // dropping .pdb, so their blobs were fetched for the wrong indices.
+        // dropping .pdb, so their blobs were fetched for the wrong indices. Do not bump this for
+        // the zip-extraction fix: valid manifest caches stay reusable, while older zip caches are
+        // rejected by the Resources content checks below and rebuilt once.
         val hash = "v3:" + contentHash?.trim().orEmpty().ifBlank { "manifest" }
         val engineMatches = engineMarker.exists() && engineMarker.readText().trim() == engineStamp
         // Stock engine resources are copied into each content tree; older builds could wipe them
@@ -716,7 +719,10 @@ class LinuxEnvironment(
             } else {
                 onLine("Preparing content cache for this server…")
             }
-            resources.deleteRecursively()
+            // Clear the whole cache entry, not just Resources: older builds extracted a content
+            // zip at the cache root, and those stray files would otherwise stay behind forever.
+            contentDir.deleteRecursively()
+            contentDir.mkdirs()
             marker.delete()
             resources.mkdirs()
             // Engine resources live inside Resources too; copy them before materializing server
@@ -754,7 +760,7 @@ class LinuxEnvironment(
             if (!done) {
                 try {
                     onLine("Falling back to the content zip…")
-                    downloadZip(contentUrl!!, contentDir, onProgress, onLine)
+                    downloadZip(contentUrl!!, resources, onProgress, onLine)
                     if (cancelRequested) throw IOException("Cancelled by user")
                     hashesFile.delete()
                     currentHashes = emptySet()
@@ -766,7 +772,7 @@ class LinuxEnvironment(
             }
         } else if (useZip) {
             try {
-                downloadZip(contentUrl!!, contentDir, onProgress, onLine)
+                downloadZip(contentUrl!!, resources, onProgress, onLine)
                 if (cancelRequested) throw IOException("Cancelled by user")
                 hashesFile.delete()
                 currentHashes = emptySet()
@@ -866,10 +872,10 @@ class LinuxEnvironment(
         return first.isNotEmpty() && !first.startsWith("-") && first.contains(':')
     }
 
-    /** Legacy path: one content zip with an embedded manifest. Some private forks protect it. */
+    /** Legacy path: one content zip whose root is the Resources tree (no top-level Resources/). */
     private fun downloadZip(
         url: String,
-        clientDir: File,
+        resourcesDir: File,
         onProgress: (Long, Long) -> Unit,
         onLine: (String) -> Unit
     ) {
@@ -880,7 +886,8 @@ class LinuxEnvironment(
             download(url, zip, onProgress)
             if (cancelRequested) throw IOException("Cancelled by user")
             onLine("Extracting content…")
-            extractZip(zip, clientDir)
+            resourcesDir.mkdirs()
+            extractZip(zip, resourcesDir)
         } finally {
             runCatching { zip.delete() }
         }
@@ -1213,12 +1220,51 @@ class LinuxEnvironment(
         onLine(".NET runtime installed.")
     }
 
+    /**
+     * Content zips can either contain the Resources tree at their root (Daiquiri and most
+     * servers) or wrap it in a top-level `Resources/` directory (some stock/private builds).
+     * Detect the wrapper so both layouts materialize directly into the active Resources tree.
+     */
+    private fun zipResourcesPrefix(archive: File): String {
+        return runCatching {
+            ZipFile(archive).use { zip ->
+                var rootContent = false
+                var prefixedContent = false
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val name = entries.nextElement().name.replace('\\', '/').removePrefix("./")
+                    if (name == "manifest.yml" || name == "Assemblies/Content.Client.dll") {
+                        rootContent = true
+                    } else if (name == "Resources/manifest.yml" ||
+                        name == "Resources/Assemblies/Content.Client.dll"
+                    ) {
+                        prefixedContent = true
+                    }
+                }
+                if (prefixedContent && !rootContent) "Resources/" else ""
+            }
+        }.getOrDefault("")
+    }
+
     private fun extractZip(archive: File, target: File) {
         val canonicalTarget = target.canonicalFile
+        val prefix = zipResourcesPrefix(archive)
+        if (prefix.isNotEmpty()) {
+            Log.i("SS14Linux", "Stripping top-level '${prefix.trimEnd('/')}/' from content zip")
+        }
         ZipInputStream(BufferedInputStream(FileInputStream(archive))).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
-                val name = normalizeName(entry.name)
+                val rawName = entry.name.replace('\\', '/').removePrefix("./")
+                val stripped = if (prefix.isNotEmpty() && rawName.startsWith(prefix)) {
+                    rawName.substring(prefix.length)
+                } else if (prefix.isNotEmpty()) {
+                    // Wrapper metadata files outside Resources/ are not part of the resource tree.
+                    null
+                } else {
+                    entry.name
+                }
+                val name = stripped?.let { normalizeName(it) }
                 if (name != null) {
                     val outFile = File(target, name)
                     val safe = outFile.canonicalPath.startsWith(canonicalTarget.path + File.separator) ||
