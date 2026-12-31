@@ -26,6 +26,7 @@ import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.Collections
+import java.util.Properties
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipFile
@@ -163,7 +164,7 @@ class LinuxEnvironment(
         val archive = File(downloadsDir, "${distro.name}.tar.gz")
         val part = File(downloadsDir, "${distro.name}.tar.gz.part")
         if (part.exists()) part.delete()
-        onLine("Downloading ${distro.displayName} (~${distro.approxSizeMb} MB)…")
+        onLine("Downloading ${distro.displayName} (~${distro.approxSizeMb} MB archive, ~${distro.approxInstalledSizeMb} MB installed)…")
         download(distro.url, part, onProgress)
         if (archive.exists()) archive.delete()
         if (!part.renameTo(archive)) throw IOException("Could not rename archive")
@@ -189,27 +190,40 @@ class LinuxEnvironment(
             if (update != 0) onLine("Warning: apt-get update exited with code $update")
 
             onLine("Installing packages (graphics/audio/wayland)…")
+            val packages = if (distro == DistroKind.UBUNTU_2404_MINIMAL) {
+                APT_PACKAGES_MINIMAL
+            } else {
+                APT_PACKAGES
+            }
             var install = exec(
                 listOf(
                     "/usr/bin/apt-get", "install", "-y", "--no-install-recommends"
-                ) + APT_PACKAGES,
+                ) + packages,
                 onLine
             )
             if (install != 0) {
-                // A half-finished dpkg run (interrupted install) makes every later apt call fail
-                // with code 100. Repair the package database and retry once before giving up, so a
-                // broken rootfs does not leave the client with missing libraries.
+                // Half-finished dpkg runs make every later apt call fail with code 100. Repair
+                // the package database and retry once before giving up.
                 onLine("apt-get install failed (code $install) — repairing package database…")
                 exec(listOf("/usr/bin/dpkg", "--configure", "-a"), onLine)
                 exec(listOf("/usr/bin/apt-get", "install", "-f", "-y"), onLine)
                 install = exec(
                     listOf(
                         "/usr/bin/apt-get", "install", "-y", "--no-install-recommends"
-                    ) + APT_PACKAGES,
+                    ) + packages,
                     onLine
                 )
             }
             if (install != 0) throw IOException("apt-get install exited with code $install")
+            onLine("Cleaning package caches (minimal rootfs):")
+            val clean = exec(
+                listOf(
+                    "/bin/sh", "-lc",
+                    "PATH=/usr/sbin:/usr/bin:/sbin:/bin apt-get clean && rm -rf /var/lib/apt/lists/*"
+                ),
+                onLine
+            )
+            if (clean != 0) onLine("Warning: apt cleanup exited with code $clean")
             packagesMarker.writeText(distro.name)
             onLine("Packages installed.")
         }
@@ -228,7 +242,13 @@ class LinuxEnvironment(
     }
 
     fun gpuEnv(gpu: GpuInfo): Map<String, String> {
-        val env = mutableMapOf("MESA_NO_ERROR" to "1")
+        val env = mutableMapOf(
+            "MESA_NO_ERROR" to "1",
+            // Keep one persistent shader/pipeline cache file in HOME/.cache; the prelude
+            // creates /root/.cache/mesa_shader_cache and it survives content updates.
+            "MESA_DISK_CACHE_SINGLE_FILE" to "1",
+            "MESA_SHADER_CACHE_MAX_SIZE" to "1G"
+        )
 
         when (gpu.driver) {
             GpuDriver.TURNIP_ZINK -> {
@@ -295,7 +315,10 @@ class LinuxEnvironment(
                     "/bin/sh", "-lc",
                     "command -v eglinfo >/dev/null 2>&1 && command -v vulkaninfo >/dev/null 2>&1 || " +
                         "PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive " +
-                        "apt-get install -y --no-install-recommends mesa-utils vulkan-tools"
+                        "apt-get install -y --no-install-recommends mesa-utils vulkan-tools || " +
+                        "(PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive apt-get update -y && " +
+                        "PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive " +
+                        "apt-get install -y --no-install-recommends mesa-utils vulkan-tools)"
                 ),
                 onLine
             )
@@ -322,7 +345,7 @@ class LinuxEnvironment(
     private suspend fun ensureZinkBundle(onLine: (String) -> Unit): Boolean {
         val marker = rootFile(ZINK_MARKER)
         val eglLib = rootFile(GPU_EGL_LIB)
-        val gallium = rootFile("$GPU_MESA_PREFIX/lib/libgallium-26.2.4.so")
+        val gallium = rootFile("$GPU_MESA_PREFIX/lib/libgallium-27.0.0-devel.so")
         val wlClient = rootFile(GPU_WAYLAND_CLIENT)
         if (marker.exists() && eglLib.exists() && gallium.exists() && wlClient.exists()) return true
 
@@ -341,7 +364,9 @@ class LinuxEnvironment(
                 fakeRoot = false
             )
             if (code != 0) onLine("GPU: Mesa extraction exited with code $code")
-        }.onFailure { onLine("GPU: Mesa install error — ${it.message}") }
+            val oldGallium = rootFile("$GPU_MESA_PREFIX/lib/libgallium-26.2.4.so")
+            if (gallium.exists() && oldGallium.exists()) runCatching { oldGallium.delete() }
+        }.onFailure { onLine("GPU: Mesa install error - ${it.message}") }
 
         return if (eglLib.exists() && gallium.exists() && wlClient.exists()) {
             marker.writeText("ok")
@@ -385,7 +410,10 @@ class LinuxEnvironment(
                 listOf(
                     "/bin/sh", "-lc",
                     "PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive " +
-                        "apt-get install -y --no-install-recommends libxcb-keysyms1 spirv-tools"
+                        "apt-get install -y --no-install-recommends libxcb-keysyms1 spirv-tools || " +
+                        "(PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive apt-get update -y && " +
+                        "PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive " +
+                        "apt-get install -y --no-install-recommends libxcb-keysyms1 spirv-tools)"
                 ),
                 onLine
             )
@@ -494,7 +522,10 @@ class LinuxEnvironment(
                         listOf(
                             "/bin/sh", "-lc",
                             "PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive " +
-                                "apt-get install -y --no-install-recommends pulseaudio"
+                                "apt-get install -y --no-install-recommends pulseaudio || " +
+                                "(PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive apt-get update -y && " +
+                                "PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive " +
+                                "apt-get install -y --no-install-recommends pulseaudio)"
                         ),
                         onLine
                     )
@@ -570,8 +601,12 @@ class LinuxEnvironment(
         extra["XDG_SESSION_TYPE"] = "wayland"
         extra["WAYLAND_DISPLAY"] = "wayland-0"
         extra["SDL_VIDEODRIVER"] = "wayland"
-        // Mesa's default cache already lives in the persistent rootfs home, so leave its
-        // configuration alone: overriding it did not help and added writes on every frame.
+        // Persistent Mesa disk cache: one cache file instead of thousands of little ones, and a
+        // 1 GB cap so shader compiles survive between launches without filling the rootfs.
+        extra["MESA_DISK_CACHE_SINGLE_FILE"] = "1"
+        extra["MESA_SHADER_CACHE_MAX_SIZE"] = "1G"
+        // MESA_SHADER_CACHE_DIR is not overridden: Mesa's default cache already lives in the
+        // persistent rootfs home, so shader compiles survive between launches.
         if (gpuAccel) {
             val icd = when (gpuDriver) {
                 GpuDriver.TURNIP_ZINK -> TURNIP_ICD_JSON
@@ -880,16 +915,259 @@ class LinuxEnvironment(
         onLine: (String) -> Unit
     ) {
         downloadsDir.mkdirs()
-        val zip = File(downloadsDir, "content.zip")
+        val tag = partialFileTag(url)
+        val zip = File(downloadsDir, "content-$tag.partial")
+        val meta = File(downloadsDir, "content-$tag.partial.meta")
+        pruneStaleDownloads(setOf(zip.name, meta.name))
         try {
             onLine("Downloading server content (zip)…")
-            download(url, zip, onProgress)
+            downloadResumable(url, zip, meta, onProgress, onLine)
             if (cancelRequested) throw IOException("Cancelled by user")
             onLine("Extracting content…")
             resourcesDir.mkdirs()
-            extractZip(zip, resourcesDir)
-        } finally {
+            try {
+                extractZip(zip, resourcesDir, onProgress, onLine)
+            } catch (e: Exception) {
+                // A corrupt or mismatched archive must not poison the resume cache. Keep a
+                // completed zip when the user merely cancelled during extraction.
+                if (!cancelRequested) {
+                    runCatching { zip.delete() }
+                    runCatching { meta.delete() }
+                }
+                throw e
+            }
             runCatching { zip.delete() }
+            runCatching { meta.delete() }
+        } finally {
+            // On cancellation/network failure keep the .partial and its metadata for the next
+            // launch; only a completed extraction (or a corrupt archive) removes them.
+        }
+    }
+
+    private data class PartialDownloadMeta(
+        val url: String,
+        val etag: String?,
+        val lastModified: String?,
+        val total: Long
+    )
+
+    private fun partialFileTag(url: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(url.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    private fun readPartialMeta(file: File): PartialDownloadMeta? {
+        if (!file.isFile) return null
+        return runCatching {
+            val props = Properties()
+            file.inputStream().use { props.load(it) }
+            val url = props.getProperty("url") ?: return null
+            PartialDownloadMeta(
+                url = url,
+                etag = props.getProperty("etag")?.takeIf { it.isNotBlank() },
+                lastModified = props.getProperty("lastModified")?.takeIf { it.isNotBlank() },
+                total = props.getProperty("total")?.toLongOrNull() ?: -1L
+            )
+        }.getOrNull()
+    }
+
+    private fun writePartialMeta(file: File, meta: PartialDownloadMeta) {
+        val props = Properties()
+        props.setProperty("url", meta.url)
+        meta.etag?.let { props.setProperty("etag", it) }
+        meta.lastModified?.let { props.setProperty("lastModified", it) }
+        props.setProperty("total", meta.total.toString())
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.outputStream().use { props.store(it, "SS14 content zip resume metadata") }
+        if (!tmp.renameTo(file)) {
+            file.delete()
+            if (!tmp.renameTo(file)) {
+                file.outputStream().use { props.store(it, "SS14 content zip resume metadata") }
+                tmp.delete()
+            }
+        }
+    }
+
+    /** Drop abandoned partial downloads older than a week and legacy content.zip leftovers. */
+    private fun pruneStaleDownloads(keep: Set<String>) {
+        val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+        val files = downloadsDir.listFiles() ?: return
+        for (file in files) {
+            val name = file.name
+            if (name == "content.zip") {
+                runCatching { file.delete() }
+                continue
+            }
+            if (!name.endsWith(".partial") && !name.endsWith(".partial.meta")) continue
+            if (name in keep) continue
+            if (name.endsWith(".partial.meta")) {
+                val partialName = name.removeSuffix(".meta")
+                val partial = File(downloadsDir, partialName)
+                if (!partial.isFile()) {
+                    runCatching { file.delete() }
+                    continue
+                }
+            }
+            if (file.lastModified() < cutoff) runCatching { file.delete() }
+        }
+    }
+
+    private data class ContentRange(val start: Long, val total: Long)
+
+    private fun parseContentRange(value: String?): ContentRange? {
+        if (value == null) return null
+        val match = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""").matchEntire(value.trim()) ?: return null
+        val start = match.groupValues[1].toLongOrNull() ?: return null
+        val total = match.groupValues[3].toLongOrNull() ?: -1L
+        return ContentRange(start, total)
+    }
+
+    /**
+     * Downloads a content zip with HTTP Range resume. The partial file and its ETag/Last-Modified
+     * validator live in [downloadsDir] keyed by URL, so canceling or killing the app during a
+     * multi-hundred-MB download resumes from the bytes already on disk instead of starting over.
+     */
+    private fun downloadResumable(
+        url: String,
+        partial: File,
+        metaFile: File,
+        onProgress: (Long, Long) -> Unit,
+        onLine: (String) -> Unit
+    ) {
+        var meta = readPartialMeta(metaFile)?.takeIf { it.url == url }
+        if (!partial.isFile) {
+            runCatching { metaFile.delete() }
+            meta = null
+        } else if (meta == null || (meta.etag == null && meta.lastModified == null)) {
+            // Without a validator a changed file at the same URL could be spliced into the
+            // old prefix; start over instead of risking a corrupt archive.
+            runCatching { partial.delete() }
+            runCatching { metaFile.delete() }
+            meta = null
+        }
+        var resumeFrom = if (meta != null) partial.length() else 0L
+        if (resumeFrom > 0) {
+            onLine("Resuming content download from ${resumeFrom / (1024 * 1024)} MB…")
+        }
+        var resetOnce = false
+        while (true) {
+            if (cancelRequested) throw IOException("Cancelled by user")
+            val builder = Request.Builder()
+                .url(url)
+                .withContentAuth()
+                // Ranged bytes are zip data: never let OkHttp transparently gzip them.
+                .header("Accept-Encoding", "identity")
+            if (resumeFrom > 0) {
+                builder.header("Range", "bytes=$resumeFrom-")
+                (meta?.etag ?: meta?.lastModified)?.let { builder.header("If-Range", it) }
+            }
+            val call = contentHttp.newCall(builder.build())
+            activeCalls += call
+            var retry = false
+            try {
+                call.execute().use { response ->
+                    if (response.code == 401 || response.code == 403) throw contentAuthRequired(response.code)
+                    val currentMeta = meta
+                    if (response.code == 416) {
+                        if (currentMeta != null && currentMeta.total > 0 &&
+                            partial.isFile && partial.length() == currentMeta.total
+                        ) {
+                            onLine("Reusing downloaded content zip…")
+                            onProgress(currentMeta.total, currentMeta.total)
+                            return
+                        }
+                        if (resetOnce) throw IOException("HTTP 416 downloading $url")
+                        resetOnce = true
+                        runCatching { partial.delete() }
+                        runCatching { metaFile.delete() }
+                        meta = null
+                        resumeFrom = 0
+                        retry = true
+                        return@use
+                    }
+                    val append = resumeFrom > 0 && response.code == 206
+                    if (resumeFrom > 0 && response.code != 206) {
+                        // Range unsupported or If-Range detected a changed file: restart clean.
+                        runCatching { partial.delete() }
+                        runCatching { metaFile.delete() }
+                        meta = null
+                        resumeFrom = 0
+                    }
+                    if (!response.isSuccessful) throw IOException("HTTP ${response.code} downloading $url")
+                    val body = response.body ?: throw IOException("Empty response downloading $url")
+                    val responseEtag = response.header("ETag")?.takeIf { it.isNotBlank() }
+                    if (append && currentMeta?.etag != null && responseEtag != null && responseEtag != currentMeta.etag) {
+                        if (resetOnce) throw IOException("Content zip changed while resuming $url")
+                        resetOnce = true
+                        runCatching { partial.delete() }
+                        runCatching { metaFile.delete() }
+                        meta = null
+                        resumeFrom = 0
+                        retry = true
+                        return@use
+                    }
+                    val responseTotal = if (append) {
+                        val range = parseContentRange(response.header("Content-Range"))
+                        if (range == null || range.start != resumeFrom ||
+                            (range.total > 0 && currentMeta != null && currentMeta.total > 0 &&
+                                range.total != currentMeta.total)
+                        ) {
+                            if (resetOnce) throw IOException("Bad Content-Range while resuming $url")
+                            resetOnce = true
+                            runCatching { partial.delete() }
+                            runCatching { metaFile.delete() }
+                            meta = null
+                            resumeFrom = 0
+                            retry = true
+                            return@use
+                        }
+                        range.total
+                    } else {
+                        response.header("Content-Length")?.toLongOrNull()
+                            ?: body.contentLength().takeIf { it >= 0 }
+                            ?: -1L
+                    }
+                    val updatedMeta = PartialDownloadMeta(
+                        url = url,
+                        etag = responseEtag ?: meta?.etag,
+                        lastModified = response.header("Last-Modified")?.takeIf { it.isNotBlank() } ?: meta?.lastModified,
+                        total = responseTotal
+                    )
+                    if (updatedMeta.etag != null || updatedMeta.lastModified != null) {
+                        writePartialMeta(metaFile, updatedMeta)
+                    }
+                    meta = updatedMeta
+                    val startAt = if (append) resumeFrom else 0L
+                    var downloaded = startAt
+                    if (responseTotal > 0) onProgress(downloaded, responseTotal)
+                    FileOutputStream(partial, append).use { output ->
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(128 * 1024)
+                            while (true) {
+                                if (cancelRequested) throw IOException("Cancelled by user")
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                onProgress(downloaded, responseTotal)
+                            }
+                            output.flush()
+                        }
+                    }
+                    if (responseTotal > 0 && downloaded != responseTotal) {
+                        throw IOException(
+                            "Incomplete content download ($downloaded/$responseTotal bytes); " +
+                                "the next attempt will resume."
+                        )
+                    }
+                    onProgress(downloaded, if (responseTotal > 0) responseTotal else downloaded)
+                    return
+                }
+            } finally {
+                activeCalls.remove(call)
+            }
+            if (!retry) throw IOException("Content download ended unexpectedly")
         }
     }
 
@@ -1176,17 +1454,27 @@ class LinuxEnvironment(
             return@withContext
         }
         onLine("Installing SDL3 dependencies…")
-        exec(
+        val sdlDeps = "libdecor-0-0 libdrm2 libgbm1 libpipewire-0.3-0t64 libsndio7.0 " +
+            "libwayland-client0 libwayland-cursor0 libwayland-egl1 libxfixes3 libxss1 " +
+            "libayatana-appindicator3-1 libudev1 libdbus-1-3 libegl1 libgles2 " +
+            "libasound2t64 libpulse0"
+        val depsCode = exec(
             listOf(
                 "/bin/sh", "-lc",
-                "PATH=/usr/sbin:/usr/bin:/sbin:/bin apt-get install -y --no-install-recommends " +
-                    "libdecor-0-0 libdrm2 libgbm1 libpipewire-0.3-0t64 libsndio7.0 " +
-                    "libwayland-client0 libwayland-cursor0 libwayland-egl1 libxfixes3 libxss1 " +
-                    "libayatana-appindicator3-1 libudev1 libdbus-1-3 libegl1 libgles2 " +
-                    "libasound2t64 libpulse0"
+                "PATH=/usr/sbin:/usr/bin:/sbin:/bin apt-get install -y --no-install-recommends $sdlDeps"
             ),
             onLine
         )
+        if (depsCode != 0) {
+            exec(
+                listOf(
+                    "/bin/sh", "-lc",
+                    "PATH=/usr/sbin:/usr/bin:/sbin:/bin apt-get update -y && " +
+                        "PATH=/usr/sbin:/usr/bin:/sbin:/bin apt-get install -y --no-install-recommends $sdlDeps"
+                ),
+                onLine
+            )
+        }
         onLine("Downloading SDL3 (libSDL3)…")
         val debUrl =
             "https://deb.debian.org/debian/pool/main/libs/libsdl3/libsdl3-0_3.2.10+ds-1_arm64.deb"
@@ -1220,12 +1508,18 @@ class LinuxEnvironment(
         onLine(".NET runtime installed.")
     }
 
+    private data class ZipContentScan(
+        val prefix: String,
+        val totalBytes: Long
+    )
+
     /**
      * Content zips can either contain the Resources tree at their root (Daiquiri and most
      * servers) or wrap it in a top-level `Resources/` directory (some stock/private builds).
-     * Detect the wrapper so both layouts materialize directly into the active Resources tree.
+     * Detect the wrapper so both layouts materialize directly into the active Resources tree,
+     * and sum the uncompressed size of the entries we will write for extraction progress.
      */
-    private fun zipResourcesPrefix(archive: File): String {
+    private fun scanContentZip(archive: File): ZipContentScan {
         return runCatching {
             ZipFile(archive).use { zip ->
                 var rootContent = false
@@ -1241,20 +1535,59 @@ class LinuxEnvironment(
                         prefixedContent = true
                     }
                 }
-                if (prefixedContent && !rootContent) "Resources/" else ""
+                val prefix = if (prefixedContent && !rootContent) "Resources/" else ""
+                var totalBytes = 0L
+                val contentEntries = zip.entries()
+                while (contentEntries.hasMoreElements()) {
+                    val entry = contentEntries.nextElement()
+                    if (entry.isDirectory) continue
+                    val rawName = entry.name.replace('\\', '/').removePrefix("./")
+                    if (prefix.isNotEmpty()) {
+                        if (!rawName.startsWith(prefix)) continue
+                        if (rawName.length == prefix.length) continue
+                    }
+                    totalBytes += entry.size.coerceAtLeast(0L)
+                }
+                ZipContentScan(prefix, totalBytes)
             }
-        }.getOrDefault("")
+        }.getOrDefault(ZipContentScan("", 0L))
     }
 
-    private fun extractZip(archive: File, target: File) {
+    private fun extractZip(
+        archive: File,
+        target: File,
+        onProgress: ((Long, Long) -> Unit)? = null,
+        onLine: ((String) -> Unit)? = null
+    ) {
         val canonicalTarget = target.canonicalFile
-        val prefix = zipResourcesPrefix(archive)
+        val scan = scanContentZip(archive)
+        val prefix = scan.prefix
         if (prefix.isNotEmpty()) {
             Log.i("SS14Linux", "Stripping top-level '${prefix.trimEnd('/')}/' from content zip")
+        }
+        var extractedBytes = 0L
+        var lastLoggedDecile = -1
+        val report: (Long) -> Unit = { done ->
+            val totalForUi = maxOf(scan.totalBytes, done)
+            if (totalForUi > 0) onProgress?.invoke(done.coerceAtMost(totalForUi), totalForUi)
+            if (scan.totalBytes > 0) {
+                val percent = ((done * 100) / scan.totalBytes).toInt().coerceIn(0, 100)
+                val decile = percent / 10
+                if (decile != lastLoggedDecile) {
+                    lastLoggedDecile = decile
+                    onLine?.invoke("Extracting content: $percent%")
+                }
+            }
+        }
+        if (scan.totalBytes > 0) {
+            onProgress?.invoke(0L, scan.totalBytes)
+            onLine?.invoke("Extracting content: 0%")
+            lastLoggedDecile = 0
         }
         ZipInputStream(BufferedInputStream(FileInputStream(archive))).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
+                if (cancelRequested) throw IOException("Cancelled by user")
                 val rawName = entry.name.replace('\\', '/').removePrefix("./")
                 val stripped = if (prefix.isNotEmpty() && rawName.startsWith(prefix)) {
                     rawName.substring(prefix.length)
@@ -1274,12 +1607,28 @@ class LinuxEnvironment(
                         outFile.mkdirs()
                     } else {
                         outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { output -> zip.copyTo(output) }
+                        FileOutputStream(outFile).use { output ->
+                            val buffer = ByteArray(256 * 1024)
+                            while (true) {
+                                if (cancelRequested) throw IOException("Cancelled by user")
+                                val read = zip.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                extractedBytes += read
+                                report(extractedBytes)
+                            }
+                            output.flush()
+                        }
                     }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
+        }
+        if (cancelRequested) throw IOException("Cancelled by user")
+        if (scan.totalBytes > 0) {
+            onProgress?.invoke(scan.totalBytes, scan.totalBytes)
+            if (lastLoggedDecile < 10) onLine?.invoke("Extracting content: 100%")
         }
     }
 
@@ -1659,18 +2008,18 @@ class LinuxEnvironment(
 
         const val GPU_TURNIP_LIB = "/usr/local/lib64/libvulkan_freedreno.so"
         const val TURNIP_ICD_JSON = "/usr/local/share/vulkan/icd.d/freedreno_icd.aarch64.json"
-        const val TURNIP_API_VERSION = "1.4.359"
+        const val TURNIP_API_VERSION = "1.4.368"
         const val TURNIP_URL =
             "https://github.com/lfdevs/mesa-for-android-container/releases/download/" +
-                "turnip-26.3.0-devel-20260824/vulkan-freedreno-1-26.3.0-1-aarch64.pkg.tar.xz"
-        const val TURNIP_PACKAGE_SHA = "9824514d7180402d936f83f4ad422f338b7df31ff2804eab8a0badb13ee44a77"
-        const val TURNIP_LIB_SHA = "d7e22a8be00e94482a0bfc7b769f4c7c9b03573532f3257c42242d1502e9f69f"
+                "turnip-27.0.0-devel-20261129-r1/vulkan-freedreno-1-27.0.0-94-aarch64.pkg.tar.xz"
+        const val TURNIP_PACKAGE_SHA = "036b2af7b79a7cbbf6b5a0def51ba90df715537b30d8bf193ba50a649c6b8b37"
+        const val TURNIP_LIB_SHA = "9d998deecfdb2240ce2077628db19dc6d8b1d428abdc0f085303b2c7aae02a9c"
 
         const val GPU_SPIRV_LIB = "/usr/local/lib64/libSPIRV-Tools.so"
 
-        const val ZINK_MARKER = "$GPU_MESA_PREFIX/zink.ok"
-        const val PANVK_MARKER = "$GPU_MESA_PREFIX/panvk.ok"
-        const val TURNIP_MARKER = "$GPU_MESA_PREFIX/turnip.ok"
+        const val ZINK_MARKER = "$GPU_MESA_PREFIX/zink-27-p1.ok"
+        const val PANVK_MARKER = "$GPU_MESA_PREFIX/panvk-27.ok"
+        const val TURNIP_MARKER = "$GPU_MESA_PREFIX/turnip-27.ok"
 
         /** Recently used server content databases kept on disk (older ones are evicted LRU). */
         const val MAX_CACHED_CONTENTS = 4

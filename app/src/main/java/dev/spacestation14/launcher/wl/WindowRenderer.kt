@@ -106,7 +106,17 @@ class WindowRenderer(
     private val dirty = IntArray(4)
 
     private var buffers = BufferDamage()
-    private val callback = Choreographer.FrameCallback(::frame)
+    private val callback = Choreographer.FrameCallback(::onVsync)
+    private val scheduleRunnable = Runnable(::scheduleFrame)
+    private val timeoutRunnable = Runnable(::onFrameTimeout)
+    private val timerRunnable = Runnable(::onTimerFrame)
+
+    // Frame-scheduler state. Only touched on the render thread.
+    private var callbackPosted = false
+    private var timeoutPosted = false
+    private var timerScheduled = false
+    private var fallbackPump = false
+    private var lastFrameEndNanos = 0L
 
     /** Guards [sceneLayers] against [hitTest] on the UI thread while the render thread rebuilds it. */
     private val sceneLock = Any()
@@ -219,20 +229,70 @@ class WindowRenderer(
 
     fun release() {
         detach()
+        handler.removeCallbacksAndMessages(null)
         thread.quitSafely()
     }
 
     @AnyThread
     fun requestFrame() {
         if (!frameRequested.compareAndSet(false, true)) return
-        handler.post {
-            val c = choreographer ?: Choreographer.getInstance().also { choreographer = it }
-            c.postFrameCallback(callback)
+        handler.post(scheduleRunnable)
+    }
+
+    /** Runs on the render thread. Arm exactly one frame delivery: vsync or timer fallback. */
+    private fun scheduleFrame() {
+        if (!frameRequested.get()) return
+        if (fallbackPump) {
+            if (timerScheduled) return
+            timerScheduled = true
+            val due = lastFrameEndNanos + FALLBACK_FRAME_GAP_NS
+            val delayMs = ((due - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L)
+            if (delayMs > 0) handler.postDelayed(timerRunnable, delayMs) else handler.post(timerRunnable)
+            return
+        }
+        if (callbackPosted) return
+        val c = choreographer ?: Choreographer.getInstance().also { choreographer = it }
+        callbackPosted = true
+        c.postFrameCallback(callback)
+        if (!timeoutPosted) {
+            timeoutPosted = true
+            handler.postDelayed(timeoutRunnable, VSYNC_TIMEOUT_MS)
         }
     }
 
+    private fun onVsync(frameTimeNanos: Long) {
+        callbackPosted = false
+        if (timeoutPosted) {
+            timeoutPosted = false
+            handler.removeCallbacks(timeoutRunnable)
+        }
+        if (frameRequested.compareAndSet(true, false)) frame(frameTimeNanos)
+    }
+
+    /**
+     * Some ROMs stop delivering Choreographer vsync callbacks to a non-main HandlerThread while
+     * the app is foregrounded, which freezes the Wayland frame callback loop until the task is
+     * switched out and back. If a requested vsync never arrives, cancel it and keep delivering
+     * frames from the render handler timer instead.
+     */
+    private fun onFrameTimeout() {
+        timeoutPosted = false
+        if (!callbackPosted || !frameRequested.get()) return
+        callbackPosted = false
+        choreographer?.removeFrameCallback(callback)
+        if (!fallbackPump) {
+            fallbackPump = true
+            Log.w("WlWindowView", "vsync callback stalled; switching to timer frame pump")
+        }
+        if (frameRequested.compareAndSet(true, false)) frame(System.nanoTime())
+    }
+
+    private fun onTimerFrame() {
+        timerScheduled = false
+        if (frameRequested.compareAndSet(true, false)) frame(System.nanoTime())
+    }
+
     private fun frame(nanos: Long) {
-        frameRequested.set(false)
         fpsFrames++
         if (fpsStartNanos == 0L) fpsStartNanos = nanos
         val elapsed = nanos - fpsStartNanos
@@ -240,11 +300,13 @@ class WindowRenderer(
             val fps = ((fpsFrames * 1_000_000_000L + elapsed / 2) / elapsed).toInt()
             fpsFrames = 0
             fpsStartNanos = nanos
-            onFps?.invoke(fps)
+            runCatching { onFps?.invoke(fps) }
         }
+        var attached = false
         try {
             lock.withLock {
-                if (native == 0L && gl == 0L) return
+                if (native == 0L && gl == 0L) return@withLock
+                attached = true
                 val layers = synchronized(server) {
                     synchronized(sceneLock) {
                         buildScene()
@@ -254,13 +316,24 @@ class WindowRenderer(
                 redrawAll = if (gl != 0L) !drawGpu(layers) else collectDirty(layers) && !draw(layers)
                 if (gl == 0L) drawnStamp = sceneStamp
             }
-            synchronized(server) {
-                val time = (nanos / 1_000_000).toInt()
-                for (l in sceneLayers) l.surface?.flushFrames(time)
-            }
         } catch (t: Throwable) {
             // A bad frame must not stop the compositor for good: the next commit re-arms us.
             Log.w("WlWindowView", "frame failed: ${t.message}")
+        } finally {
+            // Always release pending wl_callback frame callbacks while attached, even if drawing
+            // failed. Otherwise the client can block forever waiting for the next vsync and the
+            // window stays frozen until a surface reconfigure (e.g. switching apps) wakes it.
+            if (attached) {
+                try {
+                    synchronized(server) {
+                        val time = (nanos / 1_000_000).toInt()
+                        for (l in sceneLayers) l.surface?.flushFrames(time)
+                    }
+                } catch (t: Throwable) {
+                    Log.w("WlWindowView", "frame callback flush failed: ${t.message}")
+                }
+            }
+            lastFrameEndNanos = System.nanoTime()
         }
     }
 
@@ -582,4 +655,12 @@ class WindowRenderer(
     }
 
     val hasPopups get() = synchronized(sceneLock) { sceneLayers.any { it.inPopup } }
+
+    private companion object {
+        /** If vsync has not arrived in this long, fall back to timer-driven frames. */
+        const val VSYNC_TIMEOUT_MS = 150L
+
+        /** ~120 Hz pacing for the fallback timer pump so a fast guest cannot busy-loop it. */
+        const val FALLBACK_FRAME_GAP_NS = 8_000_000L
+    }
 }

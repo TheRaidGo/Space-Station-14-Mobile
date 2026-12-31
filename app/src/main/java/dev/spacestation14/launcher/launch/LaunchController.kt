@@ -9,15 +9,17 @@ import dev.spacestation14.launcher.Config
 import dev.spacestation14.launcher.i18n.I18n
 import dev.spacestation14.launcher.i18n.Key
 import dev.spacestation14.launcher.i18n.Strings
+import android.app.ActivityManager
+import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import dev.spacestation14.launcher.MainActivity
 import dev.spacestation14.launcher.engine.EngineManager
-import dev.spacestation14.launcher.linux.DistroKind
 import dev.spacestation14.launcher.linux.GpuDetector
 import dev.spacestation14.launcher.linux.GpuDriver
 import dev.spacestation14.launcher.linux.LinuxEnvironment
+import dev.spacestation14.launcher.linux.resolveDistro
 import dev.spacestation14.launcher.wl.WlServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -329,6 +331,19 @@ class LaunchController(
         }
     }
 
+    private fun parallelJobCount(): Int =
+        (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+
+    /** Same 8 GB ballpark as the native Android port: skip eager RSI/sprite preloading. */
+    private fun isConstrainedMemoryDevice(): Boolean = try {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        info.totalMem > 0 && info.totalMem <= 8_400L * 1024 * 1024
+    } catch (_: Throwable) {
+        false
+    }
+
     private fun progress(downloaded: Long, total: Long) {
         val fraction = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else null
         val now = SystemClock.uptimeMillis()
@@ -429,7 +444,7 @@ class LaunchController(
             logLine(s[Key.LOG_ENGINE_LINE].format(engineVersion, build?.forkId ?: "?"))
 
             val env = linuxEnvironment
-            val distro = DistroKind.UBUNTU_2404
+            val distro = resolveDistro(settings.distro, env.installedDistro())
 
             // Hostname servers failed while raw-IP servers worked: make DNS resolution visible in
             // the log instead of leaving the user with a silent client-side failure.
@@ -507,14 +522,31 @@ class LaunchController(
                 append(" --cvar display.compat=false")
                 append(" --cvar launch.launcher=true")
                 append(" --cvar net.max_connections=4")
+                // Mobile-friendly baseline (mirrors the native Android port's safe defaults):
+                // cap at 60 FPS without guest vsync, bound parallel prototype/event work and
+                // avoid unneeded network logging.
+                append(" --cvar display.vsync=false")
+                append(" --cvar display.max_fps=60")
+                append(" --cvar thread.parallel_count=${parallelJobCount()}")
+                append(" --cvar res.texturepreloadingenabled=true")
+                append(" --cvar net.logging=false")
+                if (isConstrainedMemoryDevice()) {
+                    append(" --cvar res.rsipreloadingenabled=false")
+                    append(" --cvar res.spritepreloadingenabled=false")
+                }
                 if (settings.performanceMode) {
                     append(" --cvar tts.enabled=false")
                     append(" --cvar hud.fps_counter_visible=false")
                     append(" --cvar light.soft_shadows=false")
                     append(" --cvar light.blur=false")
                     append(" --cvar light.ambient_occlusion=false")
+                    append(" --cvar light.resolution_scale=0.35")
+                    append(" --cvar light.max_shadowcasting_lights=8")
+                    append(" --cvar light.max_light_count=256")
+                    append(" --cvar light.max_occluder_count=512")
                     append(" --cvar parallax.low_quality=true")
                     append(" --cvar particles.quality=0")
+                    append(" --cvar audio.hrtf=false")
                 }
                 engineVersion.takeIf { it.isNotBlank() }?.let { append(" --cvar build.engine_version=$it") }
                 manifestHash?.let { append(" --cvar build.manifest_hash=$it") }

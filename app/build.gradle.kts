@@ -18,10 +18,9 @@ android {
         applicationId = "dev.spacestation14.launcher"
         minSdk = 26
         targetSdk = 28
-        versionCode = 12
-        versionName = "0.7.1 Hotfix"
-        // Release name is a hotfix, but the launcher keeps its PurpleHeart codename in-app.
-        buildConfigField("String", "DISPLAY_VERSION_NAME", "\"0.7.1 PurpleHeart\"")
+        versionCode = 13
+        versionName = "0.8.0 LightLine"
+        buildConfigField("String", "DISPLAY_VERSION_NAME", "\"0.8.0 LightLine\"")
 
         ndk {
             abiFilters += "arm64-v8a"

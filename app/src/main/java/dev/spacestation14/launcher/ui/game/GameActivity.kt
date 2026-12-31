@@ -167,9 +167,17 @@ class GameActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        (application as SS14Application).container.wlServer.window?.renderer?.requestFrame()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applyImmersive()
+        if (hasFocus) {
+            applyImmersive()
+            (application as SS14Application).container.wlServer.window?.renderer?.requestFrame()
+        }
     }
 
     /** Full-bleed game: hide the status and navigation bars so nothing overlaps the surface. */

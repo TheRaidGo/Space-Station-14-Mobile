@@ -68,7 +68,7 @@ network behaviour against the official Space Wizards endpoints.
   importable; everything else keeps the `wl_shm`/CPU path, and the CPU blit
   remains the fallback if the GL context cannot be created. Experimental and off
   by default; only active when the client actually presents dma-buf.
-- The launcher follows the device (auto-rotate / `fullSensor`); GameActivity runs in
+- The launcher follows the system orientation (auto-rotate in both directions); GameActivity runs in
   its own task in sensor landscape.
 
 ### GPU support

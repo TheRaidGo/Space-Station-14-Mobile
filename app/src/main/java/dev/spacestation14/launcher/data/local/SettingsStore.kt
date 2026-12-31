@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import dev.spacestation14.launcher.Config
 import dev.spacestation14.launcher.data.model.HubServerListEntry
 import dev.spacestation14.launcher.data.model.mergeFavoriteMetadata
+import dev.spacestation14.launcher.linux.DistroKind
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -30,6 +31,8 @@ data class AppSettings(
     /** Last known hub entry for each favorite, so offline favorites stay visible. */
     val favoriteEntries: Map<String, HubServerListEntry> = emptyMap(),
     val resolution: String = "960x540",
+    /** Null until the user picks one; resolution keeps an existing rootfs' distro. */
+    val distro: DistroKind? = null,
     val gpuAcceleration: Boolean = true,
     val language: String = "system",
     val russianKeyboard: Boolean = true,
@@ -65,6 +68,7 @@ class SettingsStore(private val context: Context) {
         val FAVORITE_SERVERS = stringSetPreferencesKey("favorite_servers")
         val FAVORITE_SERVER_DATA = stringPreferencesKey("favorite_servers_data")
         val RESOLUTION = stringPreferencesKey("resolution")
+        val DISTRO = stringPreferencesKey("distro")
         val GPU_ACCELERATION = booleanPreferencesKey("gpu_acceleration")
         val LANGUAGE = stringPreferencesKey("language")
         val RUSSIAN_KEYBOARD = booleanPreferencesKey("russian_keyboard")
@@ -101,6 +105,9 @@ class SettingsStore(private val context: Context) {
                 favoriteServers = favoriteEntries.keys,
                 favoriteEntries = favoriteEntries,
                 resolution = prefs[Keys.RESOLUTION] ?: "960x540",
+                distro = prefs[Keys.DISTRO]?.let { name ->
+                    DistroKind.entries.firstOrNull { it.name == name }
+                },
                 gpuAcceleration = prefs[Keys.GPU_ACCELERATION] ?: true,
                 language = prefs[Keys.LANGUAGE] ?: "system",
                 russianKeyboard = prefs[Keys.RUSSIAN_KEYBOARD] ?: true,
@@ -185,6 +192,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setResolution(resolution: String) {
         context.settingsDataStore.edit { it[Keys.RESOLUTION] = resolution.trim() }
+    }
+
+    suspend fun setDistro(distro: DistroKind) {
+        context.settingsDataStore.edit { it[Keys.DISTRO] = distro.name }
     }
 
     suspend fun setGpuAcceleration(enabled: Boolean) {

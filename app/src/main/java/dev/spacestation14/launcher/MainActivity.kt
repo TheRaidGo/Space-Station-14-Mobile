@@ -12,7 +12,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The launcher follows the device (auto-rotate); no orientation lock.
+        // Follow the system rotation preference (auto-rotate) in both directions.
+        // fullSensor forced sensor rotation even when auto-rotate was off and got stuck in
+        // landscape on some ROMs after rotating back to portrait. On ColorOS/realme also make
+        // sure the launcher is not in Game Space (Мастер игр): its rotation lock can pin the
+        // whole package to landscape and ignore even an explicit requestedOrientation change.
         enableEdgeToEdge()
 
         val container = (application as SS14Application).container

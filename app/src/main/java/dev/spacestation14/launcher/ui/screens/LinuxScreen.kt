@@ -47,9 +47,11 @@ import dev.spacestation14.launcher.di.AppContainer
 import dev.spacestation14.launcher.i18n.I18n
 import dev.spacestation14.launcher.i18n.Key
 import dev.spacestation14.launcher.i18n.LocalStrings
+import dev.spacestation14.launcher.linux.DEFAULT_DISTRO
 import dev.spacestation14.launcher.linux.DistroKind
 import dev.spacestation14.launcher.linux.GpuDetector
 import dev.spacestation14.launcher.linux.GpuInfo
+import dev.spacestation14.launcher.linux.resolveDistro
 import dev.spacestation14.launcher.ui.components.ScreenHeader
 import dev.spacestation14.launcher.ui.components.SectionTitle
 import dev.spacestation14.launcher.ui.components.Ss14Button
@@ -67,7 +69,7 @@ data class LinuxUiState(
     val prootInstalled: Boolean = false,
     val rootfsInstalled: Boolean = false,
     val installedDistro: String? = null,
-    val distro: DistroKind = DistroKind.UBUNTU_2404,
+    val distro: DistroKind = DEFAULT_DISTRO,
     val gpu: GpuInfo? = null,
     val busy: Boolean = false,
     val phase: String = "",
@@ -92,7 +94,13 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         // The environment checks touch the filesystem, so never run them on the main thread.
-        viewModelScope.launch(Dispatchers.IO) { refresh() }
+        viewModelScope.launch(Dispatchers.IO) {
+            val settings = runCatching { container.settingsStore.current() }.getOrNull()
+            val env = container.linuxEnvironment
+            val selected = resolveDistro(settings?.distro, env.installedDistro())
+            _state.update { it.copy(distro = selected) }
+            refresh()
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val gpu = GpuDetector.detect()
             val savedCommand = runCatching { container.settingsStore.current().launchCommand }
@@ -260,7 +268,12 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setDistro(distro: DistroKind) {
-        if (!_state.value.busy) _state.update { it.copy(distro = distro) }
+        if (!_state.value.busy) {
+            _state.update { it.copy(distro = distro) }
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { container.settingsStore.setDistro(distro) }
+            }
+        }
     }
 
     fun setCommand(command: String) {
@@ -329,6 +342,14 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
             _state.update { it.copy(error = s[Key.LINUX_SPECIFY_COMMAND]) }
             return
         }
+        // The saved launch command always contains the target server as --ss14-address.
+        // When launched straight from the Linux tab there is no explicit connect target, so
+        // reuse that address instead of substituting an empty --connect-address (Robust abort).
+        val resolvedConnect = connectUri.ifBlank {
+            Regex("--ss14-address\\s+'([^']+)'").find(command)?.groupValues?.get(1)
+                ?: Regex("--ss14-address\\s+(\\S+)").find(command)?.groupValues?.get(1)
+                ?: ""
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             val env = container.linuxEnvironment
@@ -359,7 +380,7 @@ class LinuxViewModel(private val container: AppContainer) : ViewModel() {
                 }
                 val code = env.launch(
                     commandLine = command,
-                    connectUri = connectUri,
+                    connectUri = resolvedConnect,
                     onLine = ::append
                 )
                 _state.update { it.copy(lastExit = code) }
@@ -413,7 +434,7 @@ fun LinuxScreen(container: AppContainer) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             title = "Linux",
-            subtitle = "Ubuntu 24.04 userspace + proot + Mesa (Turnip/Zink)"
+            subtitle = "Ubuntu 24.04 (minimal default) userspace + proot + Mesa (Turnip/Zink)"
         )
 
         Column(
@@ -459,7 +480,7 @@ fun LinuxScreen(container: AppContainer) {
                         selected = state.distro == distro,
                         onClick = { viewModel.setDistro(distro) },
                         enabled = !state.busy,
-                        label = { Text("${distro.displayName} · ~${distro.approxSizeMb} MB") }
+                        label = { Text("${distro.displayName} · ~${distro.approxInstalledSizeMb} MB") }
                     )
                 }
             }
