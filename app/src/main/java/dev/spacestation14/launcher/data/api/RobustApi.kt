@@ -55,29 +55,41 @@ class RobustApi(
 
     suspend fun resolve(version: String, platforms: List<String>): ResolvedBuild? =
         withContext(Dispatchers.IO) {
-            val manifest = manifest()
-
-            var current = version
-            var info = manifest[current] ?: return@withContext null
-            var guard = 0
-            while (!info.redirect.isNullOrBlank() && guard++ < 16) {
-                current = info.redirect!!
-                info = manifest[current] ?: return@withContext null
-            }
-
-            for (platform in platforms) {
-                val build = info.platforms[platform] ?: continue
-                return@withContext ResolvedBuild(
-                    version = current,
-                    platform = platform,
-                    url = build.url,
-                    sha256 = build.sha256,
-                    insecure = info.insecure
-                )
-            }
-
-            null
+            // The on-disk manifest cache can predate a newly published engine (or its redirect
+            // target). If the cached copy cannot resolve the request, refresh it once from the
+            // network before reporting the engine as unavailable.
+            val cached = manifest()
+            resolveFrom(cached, version, platforms)?.let { return@withContext it }
+            val fresh = runCatching { manifest(force = true) }.getOrNull() ?: return@withContext null
+            resolveFrom(fresh, version, platforms)
         }
+
+    private fun resolveFrom(
+        manifest: Map<String, RobustVersionInfo>,
+        version: String,
+        platforms: List<String>
+    ): ResolvedBuild? {
+        var current = version
+        var info = manifest[current] ?: return null
+        var guard = 0
+        while (!info.redirect.isNullOrBlank() && guard++ < 16) {
+            current = info.redirect!!
+            info = manifest[current] ?: return null
+        }
+
+        for (platform in platforms) {
+            val build = info.platforms[platform] ?: continue
+            return ResolvedBuild(
+                version = current,
+                platform = platform,
+                url = build.url,
+                sha256 = build.sha256,
+                insecure = info.insecure
+            )
+        }
+
+        return null
+    }
 
     suspend fun versions(): List<String> = manifest().keys.toList()
 }

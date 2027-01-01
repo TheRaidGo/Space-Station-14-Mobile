@@ -18,9 +18,9 @@ android {
         applicationId = "dev.spacestation14.launcher"
         minSdk = 26
         targetSdk = 28
-        versionCode = 13
-        versionName = "0.8.0 LightLine"
-        buildConfigField("String", "DISPLAY_VERSION_NAME", "\"0.8.0 LightLine\"")
+        versionCode = 14
+        versionName = "0.8.1 Hotfix"
+        buildConfigField("String", "DISPLAY_VERSION_NAME", "\"0.8.1 LightLine\"")
 
         ndk {
             abiFilters += "arm64-v8a"
