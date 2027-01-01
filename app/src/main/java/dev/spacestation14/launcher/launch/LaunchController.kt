@@ -232,12 +232,12 @@ class LaunchController(
     }
 
     /**
-     * The game window was closed, swiped out of recents or minimized to the background: the
+     * The game window was destroyed by the user (closed or swiped out of recents): the
      * guest process, audio track and launch pipeline must stop with it so the game cannot
      * keep running invisibly in the background.
      */
     fun onGameWindowDestroyed() {
-        Log.i("SS14Run", "game window closed/backgrounded; stopping client")
+        Log.i("SS14Run", "game window destroyed by user; stopping client")
         stopRunningGame(closeWindow = false)
         _state.update {
             it.copy(
