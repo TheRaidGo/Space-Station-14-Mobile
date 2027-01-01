@@ -95,12 +95,16 @@ class GameActivity : ComponentActivity() {
 
     private lateinit var voiceLauncher: ActivityResultLauncher<Intent>
     private var voiceConsumer: ((String) -> Unit)? = null
+    /** True while Android's speech-recognition activity is in front; that must not stop the game. */
+    private var voiceRequestInFlight = false
     /** Set when the launcher itself finishes this window; its destruction must not cancel a newer run. */
     @Volatile private var closingByController = false
+    private var stoppedInBackground = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         voiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            voiceRequestInFlight = false
             if (result.resultCode == RESULT_OK) {
                 val text = result.data
                     ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
@@ -161,8 +165,10 @@ class GameActivity : ComponentActivity() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (language == "ru") "ru-RU" else "en-US")
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
+            voiceRequestInFlight = true
             voiceLauncher.launch(intent)
         } catch (_: ActivityNotFoundException) {
+            voiceRequestInFlight = false
             // No speech recognizer installed; the mic key simply does nothing.
         }
     }
@@ -195,6 +201,22 @@ class GameActivity : ComponentActivity() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Minimizing/leaving the game window (Home, another app, screen off) must not leave the
+        // Linux client or its audio running invisibly in the background. Finish the game task so
+        // returning to the launcher always lands on the launcher, not a dead game window.
+        if (isChangingConfigurations || closingByController || voiceRequestInFlight || stoppedInBackground) return
+        stoppedInBackground = true
+        Log.i("SS14Run", "GameActivity stopped in background; stopping client")
+        runCatching {
+            val container = (application as SS14Application).container
+            container.launchController.onGameWindowDestroyed()
+        }.onFailure { Log.e("SS14Run", "failed to stop client on background", it) }
+        closingByController = true
+        finishAndRemoveTask()
     }
 
     override fun onNewIntent(intent: Intent) {
